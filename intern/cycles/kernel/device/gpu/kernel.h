@@ -1296,26 +1296,26 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
                              ccl_global uint *num_possible_splits)
 {
   const int state = ccl_gpu_global_id_x();
-  const int lane_id = ccl_gpu_thread_idx_x % ccl_gpu_warp_size;
 
-  bool can_split = false;
+  uint possible_splits = 0;
 
   if (state < num_states) {
-    can_split = ccl_gpu_kernel_call(kernel_shadow_catcher_path_can_split(state));
+    possible_splits = ccl_gpu_kernel_call(kernel_path_possible_splits_count(nullptr, state));
   }
 
 #ifdef __KERNEL_ONEAPI__
+  const int lane_id = ccl_gpu_thread_idx_x % ccl_gpu_warp_size;
   const sycl::nd_item<1> &item_id = sycl::ext::oneapi::this_work_item::get_nd_item<1>();
   const uint num_possible_splits_in_warp = sycl::inclusive_scan_over_group(
-      item_id.get_sub_group(), static_cast<uint>(can_split), std::plus<>());
-  if (lane_id == item_id.get_sub_group().get_local_range()[0] - 1) {
+      item_id.get_sub_group(), possible_splits, std::plus<>());
+  if (lane_id == item_id.get_sub_group().get_local_range()[0] - 1 &&
+      num_possible_splits_in_warp > 0)
+  {
     atomic_fetch_and_add_uint32(num_possible_splits, num_possible_splits_in_warp);
   }
 #else
-  /* NOTE: All threads specified in the mask must execute the intrinsic. */
-  const auto can_split_mask = ccl_gpu_ballot(can_split);
-  if (lane_id == 0) {
-    atomic_fetch_and_add_uint32(num_possible_splits, popcount(can_split_mask));
+  if (possible_splits > 0) {
+    atomic_fetch_and_add_uint32(num_possible_splits, possible_splits);
   }
 #endif
 }

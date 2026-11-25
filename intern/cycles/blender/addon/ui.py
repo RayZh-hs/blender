@@ -314,6 +314,7 @@ class CYCLES_RENDER_PT_sampling_render(CyclesButtonsPanel, Panel):
             col.prop(cscene, "adaptive_min_samples", text="Min Samples")
         else:
             col.prop(cscene, "samples", text="Samples")
+        col.prop(cscene, "refraction_samples", text="Refraction Samples")
         col.prop(cscene, "time_limit")
 
 
@@ -1146,6 +1147,39 @@ class CYCLES_RENDER_PT_passes_light(CyclesButtonsPanel, Panel):
         col.prop(view_layer, "use_pass_environment")
         col.prop(view_layer, "use_pass_ambient_occlusion", text="Ambient Occlusion")
         col.prop(cycles_view_layer, "use_pass_shadow_catcher")
+
+
+class CYCLES_RENDER_PT_passes_refraction(CyclesButtonsPanel, Panel):
+    bl_label = "Refraction"
+    bl_context = "view_layer"
+    bl_parent_id = "CYCLES_RENDER_PT_passes"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+
+        scene = context.scene
+        cscene = scene.cycles
+        view_layer = context.view_layer
+        cycles_view_layer = view_layer.cycles
+
+        col = layout.column(align=True)
+        col.prop(cscene, "refraction_samples", text="Refraction Samples")
+        col.prop(cycles_view_layer, "refraction_samples", text="Layer Override")
+
+        col = layout.column(heading="Surface", align=True)
+        col.prop(cycles_view_layer, "use_pass_refraction_albedo", text="Albedo")
+        col.prop(cycles_view_layer, "use_pass_refraction_normal", text="Normal")
+        col.prop(cycles_view_layer, "use_pass_refraction_depth", text="Depth")
+        col.prop(cycles_view_layer, "use_pass_refraction_roughness", text="Roughness")
+        col.prop(cycles_view_layer, "use_pass_refraction_metallic", text="Metallic")
+        col.prop(cycles_view_layer, "use_pass_refraction_emission", text="Emission")
+
+        col = layout.column(heading="Ray", align=True)
+        col.prop(cycles_view_layer, "use_pass_refraction_throughput", text="Throughput")
+        col.prop(cycles_view_layer, "use_pass_refraction_direction", text="Direction")
+        col.prop(cycles_view_layer, "use_pass_refraction_mask", text="Mask")
 
 
 class CYCLES_RENDER_PT_passes_crypto(CyclesButtonsPanel, ViewLayerCryptomattePanelHelper, Panel):
@@ -2626,6 +2660,7 @@ classes = (
     CYCLES_RENDER_PT_passes,
     CYCLES_RENDER_PT_passes_data,
     CYCLES_RENDER_PT_passes_light,
+    CYCLES_RENDER_PT_passes_refraction,
     CYCLES_RENDER_PT_passes_crypto,
     CYCLES_RENDER_PT_passes_aov,
     CYCLES_RENDER_PT_passes_lightgroups,

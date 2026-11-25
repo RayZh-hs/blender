@@ -261,12 +261,25 @@ void PassAccessor::init_kernel_film_convert(KernelFilmConvert *kfilm_convert,
   /* Background is not denoised, so always use noisy pass. */
   kfilm_convert->pass_background = buffer_params.get_pass_offset(PASS_BACKGROUND);
 
+  kfilm_convert->is_refraction_pass = is_refraction_pass(type);
+  kfilm_convert->refraction_samples = max(buffer_params.refraction_samples, 1);
+  kfilm_convert->aa_samples = max(buffer_params.samples, 0);
+
   /* If we have a sample count pass, we must perform the division in the kernel instead
    * (unless the sample count pass is the one being read). */
   const bool divide_by_samples = (type == PASS_SAMPLE_COUNT) ||
                                  (kfilm_convert->pass_sample_count == PASS_UNUSED);
   if (pass_info.use_filter && divide_by_samples) {
-    kfilm_convert->scale = num_samples_ != 0 ? pass_info.scale / num_samples_ : 0.0f;
+    if (kfilm_convert->is_refraction_pass) {
+      const uint refr_samples = film_refraction_sample_count(
+          uint(max(num_samples_, 0)),
+          uint(kfilm_convert->aa_samples),
+          uint(kfilm_convert->refraction_samples));
+      kfilm_convert->scale = refr_samples != 0 ? pass_info.scale / float(refr_samples) : 0.0f;
+    }
+    else {
+      kfilm_convert->scale = num_samples_ != 0 ? pass_info.scale / num_samples_ : 0.0f;
+    }
   }
   else {
     kfilm_convert->scale = pass_info.scale;

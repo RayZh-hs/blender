@@ -80,6 +80,7 @@ KERNEL_STRUCT_MEMBER(film, float, exposure)
 KERNEL_STRUCT_MEMBER(film, int, pass_flag)
 KERNEL_STRUCT_MEMBER(film, int, denoising_pass_flag)
 KERNEL_STRUCT_MEMBER(film, int, light_pass_flag)
+KERNEL_STRUCT_MEMBER(film, int, refraction_pass_flag)
 /* Pass offsets. */
 KERNEL_STRUCT_MEMBER(film, int, pass_stride)
 KERNEL_STRUCT_MEMBER(film, int, pass_combined)
@@ -153,8 +154,19 @@ KERNEL_STRUCT_MEMBER(film, int, use_approximate_shadow_catcher)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_color)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_probability)
 KERNEL_STRUCT_MEMBER(film, int, pass_guiding_avg_roughness)
+/* Refraction passes. */
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_albedo)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_normal)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_depth)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_roughness)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_metallic)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_emission)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_throughput)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_direction)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_mask)
 /* Padding. */
 KERNEL_STRUCT_MEMBER(film, int, pad1)
+KERNEL_STRUCT_MEMBER(film, int, pad2)
 KERNEL_STRUCT_END(KernelFilm)
 
 /* Integrator. */
@@ -237,6 +249,13 @@ KERNEL_STRUCT_MEMBER(integrator, int, use_guiding_direct_light)
 KERNEL_STRUCT_MEMBER(integrator, int, use_guiding_mis_weights)
 
 KERNEL_STRUCT_MEMBER(integrator, float2, pixel_jitter)
+/* Refraction passes. */
+KERNEL_STRUCT_MEMBER(integrator, int, has_refraction_passes)
+KERNEL_STRUCT_MEMBER_DONT_SPECIALIZE
+KERNEL_STRUCT_MEMBER(integrator, int, refraction_samples)
+KERNEL_STRUCT_MEMBER_DONT_SPECIALIZE
+KERNEL_STRUCT_MEMBER(integrator, int, aa_samples)
+KERNEL_STRUCT_MEMBER(integrator, int, pad1)
 KERNEL_STRUCT_END(KernelIntegrator)
 
 /* Image. */

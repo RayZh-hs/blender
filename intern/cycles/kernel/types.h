@@ -282,6 +282,12 @@ enum PathRayFlag : uint32_t {
 
   /* Path and shader is being evaluated for volume extinction. */
   PATH_RAY_EXTINCTION = (1U << 26U),
+
+  /* Auxiliary path tracing 1-time refraction passes through primary transparent pixels. */
+  PATH_RAY_REFRACTION_PASS = (1U << 27U),
+
+  /* Primary ray already checked/spawned the auxiliary refraction pass split. */
+  PATH_RAY_REFRACTION_SPLIT_DONE = (1U << 28U),
 };
 
 // 8bit enum, just in case we need to move more variables in it
@@ -441,10 +447,45 @@ enum PassType {
   PASS_BAKE_DIFFERENTIAL,
   PASS_CATEGORY_BAKE_END = 127,
 
+  /* Refraction passes (1-time primary refraction through transparent pixels). */
+  PASS_REFRACTION_ALBEDO = 128,
+  PASS_REFRACTION_NORMAL,
+  PASS_REFRACTION_DEPTH,
+  PASS_REFRACTION_ROUGHNESS,
+  PASS_REFRACTION_METALLIC,
+  PASS_REFRACTION_EMISSION,
+  PASS_REFRACTION_THROUGHPUT,
+  PASS_REFRACTION_DIRECTION,
+  PASS_REFRACTION_MASK,
+  PASS_CATEGORY_REFRACTION_END = 159,
+
   PASS_DENOISING_PREVIOUS,
 
   PASS_NUM,
 };
+
+ccl_device_inline bool is_refraction_pass(const PassType type)
+{
+  return (type >= PASS_REFRACTION_ALBEDO && type <= PASS_CATEGORY_REFRACTION_END);
+}
+
+ccl_device_inline uint film_refraction_sample_count(const uint num_samples,
+                                                    const uint aa_samples,
+                                                    const uint refraction_samples)
+{
+  if (num_samples == 0 || refraction_samples == 0) {
+    return 0;
+  }
+  if (aa_samples == 0 || aa_samples >= refraction_samples) {
+    return (num_samples < refraction_samples) ? num_samples : refraction_samples;
+  }
+  if (num_samples >= aa_samples) {
+    return refraction_samples;
+  }
+  const uint rem = refraction_samples % aa_samples;
+  return num_samples * (refraction_samples / aa_samples) +
+         ((num_samples < rem) ? num_samples : rem);
+}
 
 #define PASS_ANY (~0)  // NOLINT
 
@@ -1097,6 +1138,12 @@ struct ccl_align(16) ShaderData {
   Spectrum closure_emission_background;
   Spectrum closure_transparent_extinction;
 
+  /* Intrinsic PBR parameters accumulated for refraction passes. */
+  Spectrum closure_pbr_albedo;
+  float closure_pbr_roughness;
+  float closure_pbr_metallic;
+  float closure_pbr_weight;
+
   /* At the end so we can adjust size in ShaderDataTinyStorage. */
   struct ShaderClosure closure[MAX_CLOSURE];
 };
@@ -1290,9 +1337,13 @@ struct KernelFilmConvert {
   int pixel_stride;
 
   int is_denoised;
+  int is_refraction_pass;
+  int refraction_samples;
+  int aa_samples;
 
   /* Padding. */
   int pad1;
+  int pad2;
 };
 static_assert_align(KernelFilmConvert, 16);
 

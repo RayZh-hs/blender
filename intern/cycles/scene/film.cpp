@@ -162,6 +162,7 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_alpha_threshold = pass_alpha_threshold;
   kfilm->pass_flag = 0;
   kfilm->denoising_pass_flag = 0;
+  kfilm->refraction_pass_flag = 0;
 
   kfilm->use_approximate_shadow_catcher = get_use_approximate_shadow_catcher();
 
@@ -219,6 +220,16 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_guiding_probability = PASS_UNUSED;
   kfilm->pass_guiding_avg_roughness = PASS_UNUSED;
 
+  kfilm->pass_refraction_albedo = PASS_UNUSED;
+  kfilm->pass_refraction_normal = PASS_UNUSED;
+  kfilm->pass_refraction_depth = PASS_UNUSED;
+  kfilm->pass_refraction_roughness = PASS_UNUSED;
+  kfilm->pass_refraction_metallic = PASS_UNUSED;
+  kfilm->pass_refraction_emission = PASS_UNUSED;
+  kfilm->pass_refraction_throughput = PASS_UNUSED;
+  kfilm->pass_refraction_direction = PASS_UNUSED;
+  kfilm->pass_refraction_mask = PASS_UNUSED;
+
   bool have_cryptomatte = false;
   bool have_aov_color = false;
   bool have_aov_value = false;
@@ -266,8 +277,12 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
     else if (pass->get_type() <= PASS_CATEGORY_DENOISING_END) {
       kfilm->denoising_pass_flag |= pass_flag;
     }
+    else if (pass->get_type() <= PASS_CATEGORY_BAKE_END) {
+      /* Bake passes do not use a bitflag mask. */
+    }
     else {
-      assert(pass->get_type() <= PASS_CATEGORY_BAKE_END);
+      assert(pass->get_type() <= PASS_CATEGORY_REFRACTION_END);
+      kfilm->refraction_pass_flag |= pass_flag;
     }
 
     if (!pass->get_lightgroup().empty()) {
@@ -449,6 +464,33 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         break;
       case PASS_GUIDING_AVG_ROUGHNESS:
         kfilm->pass_guiding_avg_roughness = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_ALBEDO:
+        kfilm->pass_refraction_albedo = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_NORMAL:
+        kfilm->pass_refraction_normal = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_DEPTH:
+        kfilm->pass_refraction_depth = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_ROUGHNESS:
+        kfilm->pass_refraction_roughness = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_METALLIC:
+        kfilm->pass_refraction_metallic = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_EMISSION:
+        kfilm->pass_refraction_emission = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_THROUGHPUT:
+        kfilm->pass_refraction_throughput = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_DIRECTION:
+        kfilm->pass_refraction_direction = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_MASK:
+        kfilm->pass_refraction_mask = kfilm->pass_stride;
         break;
       default:
         assert(false);
@@ -677,6 +719,13 @@ void Film::update_passes(Scene *scene)
   const bool have_motion_pass = Pass::contains(scene->passes, PASS_MOTION) ||
                                 Pass::contains(scene->passes, PASS_DENOISING_BACKWARD_MOTION);
   const bool have_ao_pass = Pass::contains(scene->passes, PASS_AO);
+  bool have_refraction_passes = false;
+  for (const Pass *pass : scene->passes) {
+    if (is_refraction_pass(pass->get_type())) {
+      have_refraction_passes = true;
+      break;
+    }
+  }
 
   if (have_uv_pass != prev_have_uv_pass) {
     scene->geometry_manager->tag_update(scene, GeometryManager::UV_PASS_NEEDED);
@@ -690,10 +739,14 @@ void Film::update_passes(Scene *scene)
   if (have_ao_pass != prev_have_ao_pass) {
     scene->integrator->tag_update(scene, Integrator::AO_PASS_MODIFIED);
   }
+  if (have_refraction_passes != prev_have_refraction_passes) {
+    scene->integrator->tag_update(scene, Integrator::UPDATE_ALL);
+  }
 
   prev_have_uv_pass = have_uv_pass;
   prev_have_motion_pass = have_motion_pass;
   prev_have_ao_pass = have_ao_pass;
+  prev_have_refraction_passes = have_refraction_passes;
 
   tag_modified();
 

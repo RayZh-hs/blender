@@ -2913,6 +2913,119 @@ volume_integrate_ray_marching(KernelGlobals kg,
 #endif
 
 #ifdef __VOLUME__
+/* Attenuate auxiliary 1-time refraction ray throughput by volumetric Beer-Lambert transmittance
+ * without scattering, direct light NEE, or volume pass writes. */
+ccl_device VolumeIntegrateEvent
+volume_integrate_refraction(KernelGlobals kg,
+                            IntegratorState state,
+                            ccl_private Ray *ccl_restrict ray,
+                            const ccl_private Intersection *ccl_restrict isect)
+{
+  if (integrator_state_volume_stack_is_empty(kg, state)) {
+    return VOLUME_PATH_ATTENUATED;
+  }
+
+  ShaderData sd;
+  shader_setup_from_volume(&sd, ray, INTEGRATOR_STATE_ARRAY(state, volume_stack, 0, object));
+
+  const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+  Spectrum throughput = INTEGRATOR_STATE(state, path, throughput);
+
+  if (isect->prim == PRIM_NONE) {
+    sd.P = ray->P + ray->D * ray->tmin;
+    const Spectrum extinction = volume_shader_eval_extinction<false>(
+        kg, state, &sd, PATH_RAY_VISIBILITY_TRANSMIT, path_flag);
+    if (sd.flag & SD_CACHE_MISS) {
+      return VOLUME_PATH_CACHE_MISS;
+    }
+    if (!is_zero(extinction)) {
+      INTEGRATOR_STATE_WRITE(state, path, throughput) = zero_spectrum();
+      return VOLUME_PATH_MISSED;
+    }
+    return VOLUME_PATH_ATTENUATED;
+  }
+
+  if (volume_is_homogeneous<false>(kg, state)) {
+    sd.P = ray->P + ray->D * ray->tmin;
+    const Spectrum extinction = volume_shader_eval_extinction<false>(
+        kg, state, &sd, PATH_RAY_VISIBILITY_TRANSMIT, path_flag);
+    if (sd.flag & SD_CACHE_MISS) {
+      return VOLUME_PATH_CACHE_MISS;
+    }
+    if (!is_zero(extinction)) {
+      throughput *= volume_color_transmittance(extinction, fmaxf(ray->tmax - ray->tmin, 0.0f));
+    }
+  }
+  else {
+    RNGState rng_state;
+    path_state_rng_load(state, &rng_state);
+    sd.lcg_state = lcg_state_init(
+        rng_state.rng_pixel, rng_state.rng_offset, rng_state.sample, 0xd9111870);
+
+    if (kernel_data.integrator.volume_ray_marching) {
+      const float step_size = volume_stack_step_size<false>(kg, state);
+      VolumeStep vstep;
+      volume_step_init<false>(kg, &rng_state, step_size, ray->tmin, ray->tmax, &vstep);
+
+      Spectrum sum = zero_spectrum();
+      for (int step = 0; volume_ray_marching_advance(step, ray, &sd.P, vstep); step++) {
+        const Spectrum sigma_t = volume_shader_eval_extinction<false>(
+            kg, state, &sd, PATH_RAY_VISIBILITY_TRANSMIT, path_flag);
+        if (sd.flag & SD_CACHE_MISS) {
+          return VOLUME_PATH_CACHE_MISS;
+        }
+        sum += (-sigma_t * vstep.t.length());
+        if ((step & 0x07) == 0 && reduce_max(throughput * exp(sum)) < VOLUME_THROUGHPUT_EPSILON) {
+          break;
+        }
+      }
+      throughput *= exp(sum);
+    }
+    else {
+      path_state_rng_scramble(&rng_state, 0x8647ace4);
+      OctreeTracing octree(ray->tmin);
+      if (volume_octree_setup<false>(
+              kg, ray, &sd, state, &rng_state, PATH_RAY_VISIBILITY_TRANSMIT, path_flag, octree))
+      {
+        for (;;) {
+          const float sigma = octree.sigma.range();
+          const Spectrum tr = volume_transmittance<false>(kg,
+                                                          state,
+                                                          ray,
+                                                          &sd,
+                                                          sigma,
+                                                          octree.t,
+                                                          &rng_state,
+                                                          PATH_RAY_VISIBILITY_TRANSMIT,
+                                                          path_flag);
+          if (sd.flag & SD_CACHE_MISS) {
+            return VOLUME_PATH_CACHE_MISS;
+          }
+          throughput *= saturate(tr);
+          if (reduce_max(throughput) < VOLUME_THROUGHPUT_EPSILON) {
+            break;
+          }
+          if (!volume_octree_advance<false>(kg,
+                                            ray,
+                                            &sd,
+                                            state,
+                                            &rng_state,
+                                            PATH_RAY_VISIBILITY_TRANSMIT,
+                                            path_flag,
+                                            octree))
+          {
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  INTEGRATOR_STATE_WRITE(state, path, throughput) = throughput;
+  return (reduce_max(throughput) < VOLUME_THROUGHPUT_EPSILON) ? VOLUME_PATH_MISSED :
+                                                                VOLUME_PATH_ATTENUATED;
+}
+
 ccl_device_inline void integrator_shade_volume_setup(KernelGlobals kg,
                                                      IntegratorState state,
                                                      ccl_private Ray *ccl_restrict ray,
@@ -2933,7 +3046,9 @@ ccl_device_inline void integrator_shade_volume_setup(KernelGlobals kg,
   }
 
   /* Assign flag to transmitted volume rays for scattering probability guiding. */
-  if (INTEGRATOR_STATE(state, path, bounce) == 0) {
+  if (INTEGRATOR_STATE(state, path, bounce) == 0 &&
+      !(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS))
+  {
     INTEGRATOR_STATE_WRITE(state, path, flag) |= PATH_RAY_VOLUME_PRIMARY_TRANSMIT;
   }
 }
@@ -2980,7 +3095,10 @@ ccl_device void integrator_shade_volume(KernelGlobals kg,
   Intersection isect ccl_optional_struct_init;
   integrator_shade_volume_setup(kg, state, &ray, &isect);
 
-  const VolumeIntegrateEvent event = volume_integrate(kg, state, &ray, render_buffer);
+  const VolumeIntegrateEvent event =
+      (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) ?
+          volume_integrate_refraction(kg, state, &ray, &isect) :
+          volume_integrate(kg, state, &ray, render_buffer);
   if (event == VOLUME_PATH_CACHE_MISS) {
     integrator_path_cache_miss(state, DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME);
     return;
@@ -3000,7 +3118,10 @@ ccl_device void integrator_shade_volume_ray_marching(KernelGlobals kg,
   Intersection isect ccl_optional_struct_init;
   integrator_shade_volume_setup(kg, state, &ray, &isect);
 
-  const VolumeIntegrateEvent event = volume_integrate_ray_marching(kg, state, &ray, render_buffer);
+  const VolumeIntegrateEvent event =
+      (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) ?
+          volume_integrate_refraction(kg, state, &ray, &isect) :
+          volume_integrate_ray_marching(kg, state, &ray, render_buffer);
   if (event == VOLUME_PATH_CACHE_MISS) {
     integrator_path_cache_miss(state, DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME_RAY_MARCHING);
     return;

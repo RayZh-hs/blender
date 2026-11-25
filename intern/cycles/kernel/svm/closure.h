@@ -361,6 +361,17 @@ ccl_device
 
       /* Transmission component */
       const float transmission_weight = saturatef(stack_load(stack, data.transmission_weight));
+      if (path_flag & PATH_RAY_REFRACTION_PASS) {
+        const float alpha = saturatef(stack_load(stack, data.alpha));
+        const float pbr_w = mix_weight * alpha *
+                            (1.0f - transmission_weight * (1.0f - metallic));
+        if (pbr_w > 0.0f) {
+          sd->closure_pbr_albedo += pbr_w * clamped_base_color;
+          sd->closure_pbr_roughness += pbr_w * roughness;
+          sd->closure_pbr_metallic += pbr_w * metallic;
+          sd->closure_pbr_weight += pbr_w;
+        }
+      }
       if (transmission_weight > CLOSURE_WEIGHT_CUTOFF) {
         if (reflective_caustics || refractive_caustics) {
           FresnelThinFilm thinfilm = {thinfilm_thickness, thinfilm_ior};
@@ -530,6 +541,11 @@ ccl_device
 
       const Spectrum weight = closure_weight * mix_weight;
       const float roughness = stack_load(stack, bsdf_data.roughness);
+      if (path_flag & PATH_RAY_REFRACTION_PASS) {
+        sd->closure_pbr_albedo += mix_weight * saturate(closure_weight);
+        sd->closure_pbr_roughness += mix_weight * saturatef(roughness);
+        sd->closure_pbr_weight += mix_weight;
+      }
       if (diffuse_roughness_is_almost_zero(roughness)) {
         bsdf_diffuse_setup(sd, N, weight);
       }
@@ -628,6 +644,12 @@ ccl_device
 
           fresnel->ior = {rgb_to_spectrum(n), rgb_to_spectrum(k)};
           bsdf_microfacet_setup_fresnel_conductor(kg, bsdf, sd->wi, fresnel, is_multiggx);
+          if (path_flag & PATH_RAY_REFRACTION_PASS) {
+            sd->closure_pbr_albedo += mix_weight * saturate(fresnel_conductor(1.0f, fresnel->ior));
+            sd->closure_pbr_roughness += mix_weight * roughness;
+            sd->closure_pbr_metallic += mix_weight;
+            sd->closure_pbr_weight += mix_weight;
+          }
         }
         else {
           ccl_private FresnelF82Tint *fresnel = (ccl_private FresnelF82Tint *)closure_alloc_extra(
@@ -646,6 +668,12 @@ ccl_device
           fresnel->f0 = rgb_to_spectrum(color);
           const Spectrum f82 = rgb_to_spectrum(tint);
           bsdf_microfacet_setup_fresnel_f82_tint(kg, bsdf, sd->wi, fresnel, f82, is_multiggx);
+          if (path_flag & PATH_RAY_REFRACTION_PASS) {
+            sd->closure_pbr_albedo += mix_weight * fresnel->f0;
+            sd->closure_pbr_roughness += mix_weight * roughness;
+            sd->closure_pbr_metallic += mix_weight;
+            sd->closure_pbr_weight += mix_weight;
+          }
         }
       }
       break;
@@ -684,7 +712,14 @@ ccl_device
         break;
       }
 
-      const float roughness = sqr(saturatef(stack_load(stack, bsdf_data.roughness)));
+      const float linear_roughness = saturatef(stack_load(stack, bsdf_data.roughness));
+      const float roughness = sqr(linear_roughness);
+      if (path_flag & PATH_RAY_REFRACTION_PASS) {
+        sd->closure_pbr_albedo += mix_weight * saturate(closure_weight);
+        sd->closure_pbr_roughness += mix_weight * linear_roughness;
+        sd->closure_pbr_metallic += mix_weight;
+        sd->closure_pbr_weight += mix_weight;
+      }
 
       bsdf->N = maybe_ensure_valid_specular_reflection(sd, N);
       bsdf->ior = 1.0f;

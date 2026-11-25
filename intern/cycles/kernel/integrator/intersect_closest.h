@@ -30,6 +30,10 @@ ccl_device_forceinline bool integrator_intersect_terminate(KernelGlobals kg,
                                                            IntegratorState state,
                                                            const int shader_flags)
 {
+  const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+  if (path_flag & PATH_RAY_REFRACTION_PASS) {
+    return false;
+  }
 
   /* Optional AO bounce termination.
    * We continue evaluating emissive/transparent surfaces and volumes, similar
@@ -57,7 +61,6 @@ ccl_device_forceinline bool integrator_intersect_terminate(KernelGlobals kg,
    * and evaluating the shader when not needed. Only for emission and transparent
    * surfaces in front of emission do we need to evaluate the shader, since we
    * perform MIS as part of indirect rays. */
-  const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
   const float continuation_probability = path_state_continuation_probability(kg, state, path_flag);
   INTEGRATOR_STATE_WRITE(state, path, continuation_probability) = continuation_probability;
 
@@ -258,9 +261,11 @@ ccl_device_forceinline void integrator_intersect_next_kernel(
       const int flags = kernel_data_fetch(shaders, shader).flags;
 
       if (!integrator_intersect_terminate(kg, state, flags)) {
+        const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
         const uint object_flags = intersection_get_object_flags(kg, isect);
         const bool use_caustics = kernel_data.integrator.use_caustics &&
-                                  (object_flags & SD_OBJECT_CAUSTICS_RECEIVER);
+                                  (object_flags & SD_OBJECT_CAUSTICS_RECEIVER) &&
+                                  !(path_flag & PATH_RAY_REFRACTION_PASS);
         const bool use_raytrace_kernel = (flags & SD_HAS_RAYTRACE);
         if (use_caustics) {
           integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE);
@@ -286,7 +291,9 @@ ccl_device_forceinline void integrator_intersect_next_kernel(
   }
   else {
     /* Nothing hit, continue with background kernel. */
-    if (integrator_intersect_skip_lights(kg, state)) {
+    if (!(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) &&
+        integrator_intersect_skip_lights(kg, state))
+    {
       integrator_path_terminate(kg, state, render_buffer, current_kernel);
     }
     else {
@@ -314,11 +321,13 @@ ccl_device_forceinline void integrator_intersect_next_kernel_after_volume(
     }
 
     /* Hit a surface, continue with surface kernel unless terminated. */
+    const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
     const int shader = intersection_get_shader(kg, isect);
     const int flags = kernel_data_fetch(shaders, shader).flags;
     const uint object_flags = intersection_get_object_flags(kg, isect);
     const bool use_caustics = kernel_data.integrator.use_caustics &&
-                              (object_flags & SD_OBJECT_CAUSTICS_RECEIVER);
+                              (object_flags & SD_OBJECT_CAUSTICS_RECEIVER) &&
+                              !(path_flag & PATH_RAY_REFRACTION_PASS);
     const bool use_raytrace_kernel = (flags & SD_HAS_RAYTRACE);
 
     if (use_caustics) {
@@ -340,7 +349,9 @@ ccl_device_forceinline void integrator_intersect_next_kernel_after_volume(
     return;
   }
   /* Nothing hit, continue with background kernel. */
-  if (integrator_intersect_skip_lights(kg, state)) {
+  if (!(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) &&
+      integrator_intersect_skip_lights(kg, state))
+  {
     integrator_path_terminate(kg, state, render_buffer, current_kernel);
   }
   else {
@@ -362,9 +373,10 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
   const uint visibility = path_state_ray_visibility(state);
   const int last_isect_prim = INTEGRATOR_STATE(state, isect, prim);
   const int last_isect_object = INTEGRATOR_STATE(state, isect, object);
+  const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
 
   /* Trick to use short AO rays to approximate indirect light at the end of the path. */
-  if (path_state_ao_bounce(kg, state)) {
+  if (!(path_flag & PATH_RAY_REFRACTION_PASS) && path_state_ao_bounce(kg, state)) {
     ray.tmax = kernel_data.integrator.ao_bounces_distance;
 
     if (last_isect_object != OBJECT_NONE) {
@@ -392,11 +404,10 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
 
   /* Setup mnee flag to signal last intersection with a caster */
   const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
-  const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
 
 #ifdef __MNEE__
   /* Path culling logic for MNEE (removes fireflies at the cost of bias) */
-  if (kernel_data.integrator.use_caustics) {
+  if (kernel_data.integrator.use_caustics && !(path_flag & PATH_RAY_REFRACTION_PASS)) {
     /* The following firefly removal mechanism works by culling light connections when
      * a ray comes from a caustic caster directly after bouncing off a different caustic
      * receiver */
@@ -421,7 +432,9 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
 #endif /* __MNEE__ */
 
   /* Light intersection for MIS. */
-  if (kernel_data.integrator.use_light_mis && !integrator_intersect_skip_lights(kg, state)) {
+  if (!(path_flag & PATH_RAY_REFRACTION_PASS) && kernel_data.integrator.use_light_mis &&
+      !integrator_intersect_skip_lights(kg, state))
+  {
     /* NOTE: if we make lights visible to camera rays, we'll need to initialize
      * these in the path_state_init. */
     const int last_type = INTEGRATOR_STATE(state, isect, type);

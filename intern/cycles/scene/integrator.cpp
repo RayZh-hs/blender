@@ -134,6 +134,7 @@ NODE_DEFINE(Integrator)
   SOCKET_BOOLEAN(motion_blur, "Motion Blur", false);
 
   SOCKET_INT(aa_samples, "AA Samples", 0);
+  SOCKET_INT(refraction_samples, "Refraction Samples", 4);
   SOCKET_BOOLEAN(use_sample_subset, "Use Sample Subset", false);
   SOCKET_INT(sample_subset_offset, "Sample Subset Offset", 0);
   SOCKET_INT(sample_subset_length, "Sample Subset Length", MAX_SAMPLES);
@@ -313,16 +314,27 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
                                            FLT_MAX :
                                            sample_clamp_indirect * 3.0f;
 
+  bool has_refraction_passes = false;
+  for (const Pass *pass : scene->passes) {
+    if (is_refraction_pass(pass->get_type())) {
+      has_refraction_passes = true;
+      break;
+    }
+  }
+
   const int clamped_aa_samples = min(aa_samples, MAX_SAMPLES);
+  const int clamped_refraction_samples = clamp(refraction_samples, 1, MAX_SAMPLES);
+  const int pattern_samples = has_refraction_passes ?
+                                  max(clamped_aa_samples, clamped_refraction_samples) :
+                                  clamped_aa_samples;
 
   kintegrator->sampling_pattern = sampling_pattern;
   kintegrator->scrambling_distance = scrambling_distance;
-  kintegrator->sobol_index_mask = reverse_integer_bits(next_power_of_two(clamped_aa_samples - 1) -
-                                                       1);
-  kintegrator->blue_noise_sequence_length = clamped_aa_samples;
+  kintegrator->sobol_index_mask = reverse_integer_bits(next_power_of_two(pattern_samples - 1) - 1);
+  kintegrator->blue_noise_sequence_length = pattern_samples;
   if (kintegrator->sampling_pattern == SAMPLING_PATTERN_BLUE_NOISE_ROUND) {
-    if (!is_power_of_two(clamped_aa_samples)) {
-      kintegrator->blue_noise_sequence_length = next_power_of_two(clamped_aa_samples);
+    if (!is_power_of_two(pattern_samples)) {
+      kintegrator->blue_noise_sequence_length = next_power_of_two(pattern_samples);
     }
     kintegrator->sampling_pattern = SAMPLING_PATTERN_BLUE_NOISE_PURE;
   }
@@ -362,30 +374,32 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
 
   /* Build pre-tabulated Sobol samples if needed. */
   const int sequence_size = clamp(
-      next_power_of_two(clamped_aa_samples - 1), MIN_TAB_SOBOL_SAMPLES, MAX_TAB_SOBOL_SAMPLES);
+      next_power_of_two(pattern_samples - 1), MIN_TAB_SOBOL_SAMPLES, MAX_TAB_SOBOL_SAMPLES);
   const int table_size = sequence_size * NUM_TAB_SOBOL_PATTERNS * NUM_TAB_SOBOL_DIMENSIONS;
-  if (kintegrator->sampling_pattern == SAMPLING_PATTERN_TABULATED_SOBOL &&
-      dscene->sample_pattern_lut.size() != table_size)
-  {
+  if (kintegrator->sampling_pattern == SAMPLING_PATTERN_TABULATED_SOBOL) {
     kintegrator->tabulated_sobol_sequence_size = sequence_size;
+    if (dscene->sample_pattern_lut.size() != table_size) {
+      if (dscene->sample_pattern_lut.size() != 0) {
+        dscene->sample_pattern_lut.free();
+      }
+      float4 *directions = (float4 *)dscene->sample_pattern_lut.alloc(table_size);
+      TaskPool pool;
+      for (int j = 0; j < NUM_TAB_SOBOL_PATTERNS; ++j) {
+        float4 *sequence = directions + j * sequence_size;
+        pool.push([sequence, sequence_size, j] {
+          tabulated_sobol_generate_4D(sequence, sequence_size, j);
+        });
+      }
+      pool.wait_work();
 
-    if (dscene->sample_pattern_lut.size() != 0) {
-      dscene->sample_pattern_lut.free();
+      dscene->sample_pattern_lut.copy_to_device();
     }
-    float4 *directions = (float4 *)dscene->sample_pattern_lut.alloc(table_size);
-    TaskPool pool;
-    for (int j = 0; j < NUM_TAB_SOBOL_PATTERNS; ++j) {
-      float4 *sequence = directions + j * sequence_size;
-      pool.push([sequence, sequence_size, j] {
-        tabulated_sobol_generate_4D(sequence, sequence_size, j);
-      });
-    }
-    pool.wait_work();
-
-    dscene->sample_pattern_lut.copy_to_device();
   }
 
   kintegrator->has_shadow_catcher = scene->has_shadow_catcher();
+  kintegrator->has_refraction_passes = has_refraction_passes;
+  kintegrator->refraction_samples = clamped_refraction_samples;
+  kintegrator->aa_samples = clamped_aa_samples;
 
   if (use_pixel_jitter) {
     if (use_custom_pixel_jitter_sample) {

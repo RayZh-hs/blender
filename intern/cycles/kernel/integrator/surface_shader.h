@@ -1273,6 +1273,12 @@ ccl_device void surface_shader_eval(KernelGlobals kg,
   sd->num_closure = 0;
   sd->num_closure_left = max_closures;
   sd->closure_transparent_extinction = zero_spectrum();
+  if (path_flag & PATH_RAY_REFRACTION_PASS) {
+    sd->closure_pbr_albedo = zero_spectrum();
+    sd->closure_pbr_roughness = 0.0f;
+    sd->closure_pbr_metallic = 0.0f;
+    sd->closure_pbr_weight = 0.0f;
+  }
 
 #ifdef __OSL__
   if (kernel_data.kernel_features & KERNEL_FEATURE_OSL_SHADING) {

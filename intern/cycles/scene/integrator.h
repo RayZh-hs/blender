@@ -99,6 +99,7 @@ class Integrator : public Node {
   static const int MAX_SAMPLES = (1 << 24);
 
   NODE_SOCKET_API(int, aa_samples)
+  NODE_SOCKET_API(int, refraction_samples)
 
   NODE_SOCKET_API(bool, use_sample_subset)
   NODE_SOCKET_API(int, sample_subset_offset)
