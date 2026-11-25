@@ -35,9 +35,15 @@ ccl_device_inline float film_get_scale(const ccl_global KernelFilmConvert *ccl_r
   }
 
   if (kfilm_convert->pass_use_filter) {
-    const uint sample_count = *(
+    uint sample_count = *(
         (const ccl_global uint *)(buffer + kfilm_convert->pass_sample_count));
-    return kfilm_convert->scale / sample_count;
+    if (kfilm_convert->is_refraction_pass) {
+      sample_count = film_refraction_sample_count(
+          sample_count,
+          uint(kfilm_convert->aa_samples),
+          uint(kfilm_convert->refraction_samples));
+    }
+    return sample_count ? kfilm_convert->scale / sample_count : 0.0f;
   }
 
   return kfilm_convert->scale;
@@ -73,8 +79,14 @@ ccl_device_inline bool film_get_scale_and_scale_exposure(
   }
 
   if (kfilm_convert->pass_use_filter) {
-    const uint sample_count = *(
+    uint sample_count = *(
         (const ccl_global uint *)(buffer + kfilm_convert->pass_sample_count));
+    if (kfilm_convert->is_refraction_pass) {
+      sample_count = film_refraction_sample_count(
+          sample_count,
+          uint(kfilm_convert->aa_samples),
+          uint(kfilm_convert->refraction_samples));
+    }
     if (!sample_count) {
       *scale = 0.0f;
       *scale_exposure = 0.0f;

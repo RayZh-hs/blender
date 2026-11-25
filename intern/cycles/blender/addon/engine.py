@@ -221,6 +221,17 @@ def list_render_passes(scene, srl):
     if srl.use_pass_environment:           yield (n_("Environment"),           "RGB",  'COLOR')
     if srl.use_pass_ambient_occlusion:     yield (n_("Ambient Occlusion"),     "RGB",  'COLOR')
     if crl.use_pass_shadow_catcher:        yield (n_("Shadow Catcher"),        "RGB",  'COLOR')
+
+    # Refraction passes (Pass2Path 1-time refraction modalities).
+    if crl.use_pass_refraction_albedo:     yield (n_("Refraction Albedo"),     "RGB",  'COLOR')
+    if crl.use_pass_refraction_normal:     yield (n_("Refraction Normal"),     "XYZ",  'VECTOR')
+    if crl.use_pass_refraction_depth:      yield (n_("Refraction Depth"),      "Z",    'VALUE')
+    if crl.use_pass_refraction_roughness:  yield (n_("Refraction Roughness"),  "X",    'VALUE')
+    if crl.use_pass_refraction_metallic:   yield (n_("Refraction Metallic"),   "X",    'VALUE')
+    if crl.use_pass_refraction_emission:   yield (n_("Refraction Emission"),   "RGB",  'COLOR')
+    if crl.use_pass_refraction_throughput: yield (n_("Refraction Throughput"), "RGB",  'COLOR')
+    if crl.use_pass_refraction_direction:  yield (n_("Refraction Direction"),  "XYZ",  'VECTOR')
+    if crl.use_pass_refraction_mask:       yield (n_("Refraction Mask"),       "X",    'VALUE')
     # autopep8: on
 
     # Debug passes.

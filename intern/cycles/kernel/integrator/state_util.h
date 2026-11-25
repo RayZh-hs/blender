@@ -654,6 +654,30 @@ ccl_device_inline IntegratorState integrator_state_shadow_catcher_split(KernelGl
   return to_state;
 }
 
+/* Split state for auxiliary 1-time refraction passes.
+ * On CPU, slot +1 is reserved for shadow catcher and slot +2 for refraction passes. */
+ccl_device_inline IntegratorState integrator_state_refraction_split(KernelGlobals kg,
+                                                                    IntegratorState state)
+{
+#if defined(__KERNEL_GPU__)
+  ConstIntegratorState to_state = atomic_fetch_and_add_uint32(
+      &kernel_integrator_state.next_main_path_index[0], 1);
+
+  integrator_state_copy_only(kg, to_state, state);
+#else
+  IntegratorStateCPU *ccl_restrict to_state = state + 2;
+
+  to_state->path = state->path;
+  to_state->ray = state->ray;
+  to_state->isect = state->isect;
+#  ifdef __VOLUME__
+  integrator_state_copy_volume_stack(kg, to_state, state);
+#  endif
+#endif
+
+  return to_state;
+}
+
 ccl_device_inline int integrator_state_bounce(ConstIntegratorState state,
                                               const uint32_t /*path_flag*/)
 {

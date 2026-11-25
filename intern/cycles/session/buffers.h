@@ -96,6 +96,7 @@ class BufferParams : public Node {
   ustring layer;
   ustring view;
   int samples = 0;
+  int refraction_samples = 4;
   float exposure = 1.0f;
   bool use_approximate_shadow_catcher = false;
   bool use_transparent_background = false;

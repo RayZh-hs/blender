@@ -540,6 +540,8 @@ bool Session::delayed_reset_buffer_params()
 
   /* Store parameters used for buffers access outside of scene graph. */
   buffer_params_.samples = min(params.samples, Integrator::MAX_SAMPLES);
+  buffer_params_.refraction_samples = clamp(
+      scene->integrator->get_refraction_samples(), 1, Integrator::MAX_SAMPLES);
   buffer_params_.exposure = scene->film->get_exposure();
   buffer_params_.use_approximate_shadow_catcher =
       scene->film->get_use_approximate_shadow_catcher();
@@ -560,6 +562,8 @@ void Session::update_buffers_for_params()
   render_scheduler_.reset(buffer_params_);
 
   /* Update for new state of scene and passes. */
+  buffer_params_.refraction_samples = clamp(
+      scene->integrator->get_refraction_samples(), 1, Integrator::MAX_SAMPLES);
   buffer_params_.update_passes(scene->passes);
   tile_manager_.update(buffer_params_, scene.get());
 

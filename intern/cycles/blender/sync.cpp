@@ -486,6 +486,14 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
     integrator->set_adaptive_min_samples(get_int(cscene, "adaptive_min_samples"));
   }
 
+  blender::PointerRNA view_layer_rna_ptr = RNA_pointer_create_id_subdata(
+      b_scene->id, blender::RNA_ViewLayer, &b_view_layer);
+  blender::PointerRNA crl = RNA_pointer_get(&view_layer_rna_ptr, "cycles");
+  const int layer_refraction_samples = get_int(crl, "refraction_samples");
+  const int refraction_samples = (layer_refraction_samples > 0) ?
+                                     layer_refraction_samples :
+                                     get_int(cscene, "refraction_samples");
+  integrator->set_refraction_samples(max(refraction_samples, 1));
   if (get_boolean(cscene, "use_fast_gi")) {
     if (preview) {
       integrator->set_ao_bounces(get_int(cscene, "ao_bounces"));
@@ -804,6 +812,16 @@ static bool get_known_pass_type(blender::RenderPass &b_pass, PassType &type, Pas
   MAP_PASS("Guiding Color", PASS_GUIDING_COLOR, false);
   MAP_PASS("Guiding Probability", PASS_GUIDING_PROBABILITY, false);
   MAP_PASS("Guiding Average Roughness", PASS_GUIDING_AVG_ROUGHNESS, false);
+
+  MAP_PASS("Refraction Albedo", PASS_REFRACTION_ALBEDO, true);
+  MAP_PASS("Refraction Normal", PASS_REFRACTION_NORMAL, true);
+  MAP_PASS("Refraction Depth", PASS_REFRACTION_DEPTH, true);
+  MAP_PASS("Refraction Roughness", PASS_REFRACTION_ROUGHNESS, true);
+  MAP_PASS("Refraction Metallic", PASS_REFRACTION_METALLIC, true);
+  MAP_PASS("Refraction Emission", PASS_REFRACTION_EMISSION, true);
+  MAP_PASS("Refraction Throughput", PASS_REFRACTION_THROUGHPUT, true);
+  MAP_PASS("Refraction Direction", PASS_REFRACTION_DIRECTION, true);
+  MAP_PASS("Refraction Mask", PASS_REFRACTION_MASK, true);
 
   if (string_startswith(name, cryptomatte_prefix)) {
     type = PASS_CRYPTOMATTE;

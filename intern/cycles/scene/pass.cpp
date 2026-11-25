@@ -107,6 +107,17 @@ const NodeEnum *Pass::get_type_enum()
     pass_type_enum.insert("bake_seed", PASS_BAKE_SEED);
     pass_type_enum.insert("bake_differential", PASS_BAKE_DIFFERENTIAL);
 
+    /* Refraction passes. */
+    pass_type_enum.insert("refraction_albedo", PASS_REFRACTION_ALBEDO);
+    pass_type_enum.insert("refraction_normal", PASS_REFRACTION_NORMAL);
+    pass_type_enum.insert("refraction_depth", PASS_REFRACTION_DEPTH);
+    pass_type_enum.insert("refraction_roughness", PASS_REFRACTION_ROUGHNESS);
+    pass_type_enum.insert("refraction_metallic", PASS_REFRACTION_METALLIC);
+    pass_type_enum.insert("refraction_emission", PASS_REFRACTION_EMISSION);
+    pass_type_enum.insert("refraction_throughput", PASS_REFRACTION_THROUGHPUT);
+    pass_type_enum.insert("refraction_direction", PASS_REFRACTION_DIRECTION);
+    pass_type_enum.insert("refraction_mask", PASS_REFRACTION_MASK);
+
 #ifdef WITH_CYCLES_DEBUG
     pass_type_enum.insert("guiding_color", PASS_GUIDING_COLOR);
     pass_type_enum.insert("guiding_probability", PASS_GUIDING_PROBABILITY);
@@ -389,6 +400,20 @@ PassInfo Pass::get_info(const PassType type,
       pass_info.num_components = 1;
       break;
     case PASS_GUIDING_AVG_ROUGHNESS:
+      pass_info.num_components = 1;
+      break;
+
+    case PASS_REFRACTION_ALBEDO:
+    case PASS_REFRACTION_NORMAL:
+    case PASS_REFRACTION_EMISSION:
+    case PASS_REFRACTION_THROUGHPUT:
+    case PASS_REFRACTION_DIRECTION:
+      pass_info.num_components = 3;
+      break;
+    case PASS_REFRACTION_DEPTH:
+    case PASS_REFRACTION_ROUGHNESS:
+    case PASS_REFRACTION_METALLIC:
+    case PASS_REFRACTION_MASK:
       pass_info.num_components = 1;
       break;
 

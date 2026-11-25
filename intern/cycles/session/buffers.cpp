@@ -95,6 +95,7 @@ NODE_DEFINE(BufferParams)
   SOCKET_STRING(layer, "Layer", ustring());
   SOCKET_STRING(view, "View", ustring());
   SOCKET_INT(samples, "Samples", 0);
+  SOCKET_INT(refraction_samples, "Refraction Samples", 4);
   SOCKET_FLOAT(exposure, "Exposure", 1.0f);
   SOCKET_BOOLEAN(use_approximate_shadow_catcher, "Use Approximate Shadow Catcher", false);
   SOCKET_BOOLEAN(use_transparent_background, "Transparent Background", false);
@@ -247,7 +248,7 @@ bool BufferParams::modified(const BufferParams &other) const
     return true;
   }
 
-  if (exposure != other.exposure ||
+  if (exposure != other.exposure || refraction_samples != other.refraction_samples ||
       use_approximate_shadow_catcher != other.use_approximate_shadow_catcher ||
       use_transparent_background != other.use_transparent_background)
   {

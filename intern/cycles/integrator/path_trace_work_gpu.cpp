@@ -874,24 +874,19 @@ bool PathTraceWorkGPU::enqueue_work_tiles(bool &finished)
   int max_num_camera_paths = max_num_paths_;
   int num_predicted_splits = 0;
 
-  if (has_shadow_catcher()) {
-    /* When there are shadow catchers in the scene bounce from them will split the state. So we
-     * make sure there is enough space in the path states array to fit split states.
-     *
-     * Basically, when adding N new paths we ensure that there is 2*N available path states, so
-     * that all the new paths can be split.
-     *
-     * Note that it is possible that some of the current states can still split, so need to make
-     * sure there is enough space for them as well. */
-
-    /* Number of currently in-flight states which can still split. */
+  if (has_shadow_catcher() || has_refraction_passes()) {
+    /* When there are shadow catchers or auxiliary refraction passes in the scene, primary hits can
+     * split the state. Ensure enough space in the path states array to fit all in-flight and newly
+     * scheduled split states. */
+    const int splits_per_new_path = (has_shadow_catcher() ? 1 : 0) +
+                                    max_refraction_splits_per_path();
     const int num_scheduled_possible_split = shadow_catcher_count_possible_splits();
 
-    const int num_available_paths = max_num_paths_ - num_active_paths;
-    const int num_new_paths = num_available_paths / 2;
-    max_num_camera_paths = max(num_active_paths,
-                               num_active_paths + num_new_paths - num_scheduled_possible_split);
-    num_predicted_splits += num_scheduled_possible_split + num_new_paths;
+    const int num_available_paths = max(
+        0, max_num_paths_ - num_active_paths - num_scheduled_possible_split);
+    const int num_new_paths = num_available_paths / (1 + splits_per_new_path);
+    max_num_camera_paths = num_active_paths + num_new_paths;
+    num_predicted_splits += num_scheduled_possible_split + num_new_paths * splits_per_new_path;
   }
 
   /* Schedule when we're out of paths or there are too few paths to keep the
@@ -926,7 +921,7 @@ bool PathTraceWorkGPU::enqueue_work_tiles(bool &finished)
    * known maximum path index, which makes computing active index arrays slow. */
   compact_main_paths(num_active_paths);
 
-  if (has_shadow_catcher()) {
+  if (has_shadow_catcher() || has_refraction_passes()) {
     integrator_next_main_path_index_.data()[0] = num_paths;
     queue_->copy_to_device(integrator_next_main_path_index_);
   }
@@ -1322,13 +1317,28 @@ bool PathTraceWorkGPU::has_shadow_catcher() const
   return device_scene_->data.integrator.has_shadow_catcher;
 }
 
+bool PathTraceWorkGPU::has_refraction_passes() const
+{
+  return device_scene_->data.integrator.has_refraction_passes;
+}
+
+int PathTraceWorkGPU::max_refraction_splits_per_path() const
+{
+  if (!has_refraction_passes()) {
+    return 0;
+  }
+  const int R = max(device_scene_->data.integrator.refraction_samples, 1);
+  const int S = device_scene_->data.integrator.aa_samples;
+  return (S > 0 && S < R) ? divide_up(R, S) : 1;
+}
+
 int PathTraceWorkGPU::shadow_catcher_count_possible_splits()
 {
   if (max_active_main_path_index_ == 0) {
     return 0;
   }
 
-  if (!has_shadow_catcher()) {
+  if (!has_shadow_catcher() && !has_refraction_passes()) {
     return 0;
   }
 

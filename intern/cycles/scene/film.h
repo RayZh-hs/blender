@@ -60,6 +60,7 @@ class Film : public Node {
   bool prev_have_uv_pass = false;
   bool prev_have_motion_pass = false;
   bool prev_have_ao_pass = false;
+  bool prev_have_refraction_passes = false;
 
  public:
   Film();

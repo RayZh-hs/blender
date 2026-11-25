@@ -34,7 +34,7 @@ ccl_device_inline bool kernel_shadow_catcher_is_path_split_bounce(KernelGlobals 
     return false;
   }
 
-  if (path_flag & PATH_RAY_SHADOW_CATCHER_HIT) {
+  if (path_flag & (PATH_RAY_SHADOW_CATCHER_HIT | PATH_RAY_REFRACTION_PASS)) {
     return false;
   }
 
@@ -43,6 +43,41 @@ ccl_device_inline bool kernel_shadow_catcher_is_path_split_bounce(KernelGlobals 
   (void)object_flag;
   return false;
 #endif
+}
+
+/* Count how many split paths the current path may still spawn (shadow catcher + refraction). */
+ccl_device_inline uint kernel_path_possible_splits_count(KernelGlobals kg,
+                                                         ConstIntegratorState state)
+{
+  if (integrator_path_is_terminated(state)) {
+    return 0;
+  }
+
+  const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+  if (!(path_flag & PATH_RAY_TRANSPARENT_BACKGROUND) ||
+      (path_flag & (PATH_RAY_SHADOW_CATCHER_PASS | PATH_RAY_REFRACTION_PASS)))
+  {
+    return 0;
+  }
+
+  uint splits = 0;
+#ifdef __SHADOW_CATCHER__
+  if (kernel_data.integrator.has_shadow_catcher && !(path_flag & PATH_RAY_SHADOW_CATCHER_HIT)) {
+    splits += 1;
+  }
+#endif
+  if (kernel_data.integrator.has_refraction_passes &&
+      !(path_flag & PATH_RAY_REFRACTION_SPLIT_DONE))
+  {
+    const int R = kernel_data.integrator.refraction_samples;
+    const int S = kernel_data.integrator.aa_samples;
+    const int s = INTEGRATOR_STATE(state, path, sample);
+    if (s < R) {
+      splits += (S > 0 && S < R) ? uint((R - s + S - 1) / S) : 1u;
+    }
+  }
+
+  return splits;
 }
 
 /* Check whether the current path can still split. */

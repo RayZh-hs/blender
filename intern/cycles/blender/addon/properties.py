@@ -240,6 +240,18 @@ enum_view3d_shading_render_pass = (
     ('DENOISING_BACKWARD_MOTION', "Denoising Backward Motion", "Backward motion pass used by denoiser"),
     ('DENOISING_SPECULAR_MOTION', "Denoising Specular Motion", "Specular motion pass used by denoiser"),
     ('SAMPLE_COUNT', "Sample Count", "Per-pixel number of samples"),
+
+    ('', "Refraction", ""),
+
+    ('REFRACTION_ALBEDO', "Refraction Albedo", "Show the 1-time Refraction Albedo pass"),
+    ('REFRACTION_NORMAL', "Refraction Normal", "Show the 1-time Refraction Normal pass"),
+    ('REFRACTION_DEPTH', "Refraction Depth", "Show the 1-time Refraction Depth pass"),
+    ('REFRACTION_ROUGHNESS', "Refraction Roughness", "Show the 1-time Refraction Roughness pass"),
+    ('REFRACTION_METALLIC', "Refraction Metallic", "Show the 1-time Refraction Metallic pass"),
+    ('REFRACTION_EMISSION', "Refraction Emission", "Show the 1-time Refraction Emission pass"),
+    ('REFRACTION_THROUGHPUT', "Refraction Throughput", "Show the 1-time Refraction Throughput pass"),
+    ('REFRACTION_DIRECTION', "Refraction Direction", "Show the 1-time Refraction Direction pass"),
+    ('REFRACTION_MASK', "Refraction Mask", "Show the 1-time Refraction Mask pass"),
 )
 
 enum_view3d_debug_render_pass = (
@@ -543,6 +555,14 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         soft_min=1,
         max=(1 << 24),
         default=1024,
+    )
+    refraction_samples: IntProperty(
+        name="Refraction Samples",
+        description="Number of refraction samples per pixel (RSPP) for 1-time refraction passes",
+        min=1,
+        soft_max=64,
+        max=(1 << 24),
+        default=4,
     )
 
     use_sample_subset: BoolProperty(
@@ -1653,6 +1673,81 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         update=update_render_passes,
     )
 
+    refraction_samples: IntProperty(
+        name="Refraction Samples",
+        description="Override scene refraction samples per pixel (RSPP) for this view layer (0 uses scene setting)",
+        min=0,
+        soft_max=64,
+        max=(1 << 24),
+        default=0,
+    )
+    use_pass_refraction_albedo: BoolProperty(
+        name="Refraction Albedo",
+        description="Deliver 1-time refraction albedo (base color) pass of hidden opaque surfaces",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_refraction_normal: BoolProperty(
+        name="Refraction Normal",
+        description="Deliver 1-time refraction world-space shading normal pass of hidden opaque surfaces",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_refraction_depth: BoolProperty(
+        name="Refraction Depth",
+        description="Deliver 1-time refraction cumulative ray distance pass to hidden opaque surfaces",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_refraction_roughness: BoolProperty(
+        name="Refraction Roughness",
+        description="Deliver 1-time refraction roughness pass of hidden opaque surfaces",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_refraction_metallic: BoolProperty(
+        name="Refraction Metallic",
+        description="Deliver 1-time refraction metallic pass of hidden opaque surfaces",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_refraction_emission: BoolProperty(
+        name="Refraction Emission",
+        description="Deliver 1-time refraction emission pass of hidden opaque surfaces",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_refraction_throughput: BoolProperty(
+        name="Refraction Throughput",
+        description="Deliver 1-time refraction transmission throughput pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_refraction_direction: BoolProperty(
+        name="Refraction Direction",
+        description="Deliver 1-time refraction world-space outgoing ray direction pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_refraction_mask: BoolProperty(
+        name="Refraction Mask",
+        description="Deliver 1-time refraction validity mask pass of hidden opaque surfaces",
+        default=False,
+        update=update_render_passes,
+    )
+
+    _refraction_pass_props = (
+        ("use_pass_refraction_albedo", "Refraction Albedo", "Deliver 1-time refraction albedo pass"),
+        ("use_pass_refraction_normal", "Refraction Normal", "Deliver 1-time refraction normal pass"),
+        ("use_pass_refraction_depth", "Refraction Depth", "Deliver 1-time refraction depth pass"),
+        ("use_pass_refraction_roughness", "Refraction Roughness", "Deliver 1-time refraction roughness pass"),
+        ("use_pass_refraction_metallic", "Refraction Metallic", "Deliver 1-time refraction metallic pass"),
+        ("use_pass_refraction_emission", "Refraction Emission", "Deliver 1-time refraction emission pass"),
+        ("use_pass_refraction_throughput", "Refraction Throughput", "Deliver 1-time refraction throughput pass"),
+        ("use_pass_refraction_direction", "Refraction Direction", "Deliver 1-time refraction direction pass"),
+        ("use_pass_refraction_mask", "Refraction Mask", "Deliver 1-time refraction mask pass"),
+    )
+
     @classmethod
     def register(cls):
         bpy.types.ViewLayer.cycles = PointerProperty(
@@ -1660,9 +1755,29 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
             description="Cycles ViewLayer Settings",
             type=cls,
         )
+        for prop_id, prop_name, prop_desc in cls._refraction_pass_props:
+            def _make_accessors(attr):
+                return (
+                    lambda self: getattr(self.cycles, attr),
+                    lambda self, value: setattr(self.cycles, attr, value),
+                )
+            getter, setter = _make_accessors(prop_id)
+            setattr(
+                bpy.types.ViewLayer,
+                prop_id,
+                BoolProperty(
+                    name=prop_name,
+                    description=prop_desc,
+                    get=getter,
+                    set=setter,
+                ),
+            )
 
     @classmethod
     def unregister(cls):
+        for prop_id, _, _ in cls._refraction_pass_props:
+            if hasattr(bpy.types.ViewLayer, prop_id):
+                delattr(bpy.types.ViewLayer, prop_id)
         del bpy.types.ViewLayer.cycles
 
 
