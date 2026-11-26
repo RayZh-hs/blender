@@ -674,6 +674,9 @@ void Film::update_passes(Scene *scene)
     if (info.indirect_type != PASS_NONE) {
       add_auto_pass(scene, info.indirect_type);
     }
+    if (is_refraction_surface_pass(pass->get_type())) {
+      add_auto_pass(scene, PASS_REFRACTION_MASK);
+    }
 
     /* NOTE: Enable all denoised passes when storage is requested.
      * This way it is possible to tweak denoiser parameters later on. */
