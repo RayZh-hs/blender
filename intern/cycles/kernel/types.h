@@ -488,6 +488,14 @@ ccl_device_inline bool is_refraction_pass(const PassType type)
   return (type >= PASS_REFRACTION_ALBEDO && type <= PASS_CATEGORY_REFRACTION_END);
 }
 
+/* Hidden-surface refraction passes written only when the refracted ray hits an opaque surface
+ * (simultaneously with PASS_REFRACTION_MASK += 1.0f). These are normalized per-pixel by the
+ * actual hit count stored in PASS_REFRACTION_MASK rather than total RSPP. */
+ccl_device_inline bool is_refraction_surface_pass(const PassType type)
+{
+  return (type >= PASS_REFRACTION_ALBEDO && type <= PASS_REFRACTION_EMISSION);
+}
+
 ccl_device_inline uint film_refraction_sample_count(const uint num_samples,
                                                     const uint aa_samples,
                                                     const uint refraction_samples)
@@ -1380,10 +1388,10 @@ struct KernelFilmConvert {
   int is_refraction_pass;
   int refraction_samples;
   int aa_samples;
+  int pass_refraction_mask;
 
   /* Padding. */
   int pad1;
-  int pad2;
 };
 static_assert_align(KernelFilmConvert, 16);
 

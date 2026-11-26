@@ -264,12 +264,20 @@ void PassAccessor::init_kernel_film_convert(KernelFilmConvert *kfilm_convert,
   kfilm_convert->is_refraction_pass = is_refraction_pass(type);
   kfilm_convert->refraction_samples = max(buffer_params.refraction_samples, 1);
   kfilm_convert->aa_samples = max(buffer_params.samples, 0);
+  kfilm_convert->pass_refraction_mask = is_refraction_surface_pass(type) ?
+                                            buffer_params.get_pass_offset(PASS_REFRACTION_MASK) :
+                                            PASS_UNUSED;
 
   /* If we have a sample count pass, we must perform the division in the kernel instead
    * (unless the sample count pass is the one being read). */
   const bool divide_by_samples = (type == PASS_SAMPLE_COUNT) ||
                                  (kfilm_convert->pass_sample_count == PASS_UNUSED);
-  if (pass_info.use_filter && divide_by_samples) {
+  if (kfilm_convert->pass_refraction_mask != PASS_UNUSED) {
+    /* Hidden-surface refraction passes are normalized per-pixel by their actual hit count
+     * accumulated in PASS_REFRACTION_MASK rather than total RSPP. */
+    kfilm_convert->scale = pass_info.scale;
+  }
+  else if (pass_info.use_filter && divide_by_samples) {
     if (kfilm_convert->is_refraction_pass) {
       const uint refr_samples = film_refraction_sample_count(
           uint(max(num_samples_, 0)),

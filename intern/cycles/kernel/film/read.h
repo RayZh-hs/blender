@@ -30,6 +30,11 @@ ccl_device_inline float film_get_scale(const ccl_global KernelFilmConvert *ccl_r
                                            kfilm_convert,
                                        const ccl_global float *ccl_restrict buffer)
 {
+  if (kfilm_convert->pass_refraction_mask != PASS_UNUSED) {
+    const float hit_count = buffer[kfilm_convert->pass_refraction_mask];
+    return (hit_count > 0.0f) ? (kfilm_convert->scale / hit_count) : 0.0f;
+  }
+
   if (kfilm_convert->pass_sample_count == PASS_UNUSED) {
     return kfilm_convert->scale;
   }
@@ -53,7 +58,9 @@ ccl_device_inline float film_get_scale_exposure(const ccl_global KernelFilmConve
                                                     kfilm_convert,
                                                 const ccl_global float *ccl_restrict buffer)
 {
-  if (kfilm_convert->pass_sample_count == PASS_UNUSED) {
+  if (kfilm_convert->pass_refraction_mask == PASS_UNUSED &&
+      kfilm_convert->pass_sample_count == PASS_UNUSED)
+  {
     return kfilm_convert->scale_exposure;
   }
 
@@ -72,6 +79,19 @@ ccl_device_inline bool film_get_scale_and_scale_exposure(
     ccl_private float *ccl_restrict scale,
     ccl_private float *ccl_restrict scale_exposure)
 {
+  if (kfilm_convert->pass_refraction_mask != PASS_UNUSED) {
+    const float hit_count = buffer[kfilm_convert->pass_refraction_mask];
+    if (hit_count <= 0.0f) {
+      *scale = 0.0f;
+      *scale_exposure = 0.0f;
+      return false;
+    }
+    *scale = kfilm_convert->scale / hit_count;
+    *scale_exposure = kfilm_convert->pass_use_exposure ? (*scale * kfilm_convert->exposure) :
+                                                         *scale;
+    return true;
+  }
+
   if (kfilm_convert->pass_sample_count == PASS_UNUSED) {
     *scale = kfilm_convert->scale;
     *scale_exposure = kfilm_convert->scale_exposure;
@@ -258,7 +278,7 @@ ccl_device_inline void film_get_pass_pixel_light_path(
 
   /* Optional alpha channel. */
   if (kfilm_convert->num_components >= 4) {
-    if (kfilm_convert->pass_combined != PASS_UNUSED) {
+    if (kfilm_convert->pass_combined != PASS_UNUSED && !kfilm_convert->is_refraction_pass) {
       float scale;
       float scale_exposure;
       film_get_scale_and_scale_exposure(kfilm_convert, buffer, &scale, &scale_exposure);
@@ -293,7 +313,7 @@ ccl_device_inline void film_get_pass_pixel_float3(const ccl_global KernelFilmCon
 
   /* Optional alpha channel. */
   if (kfilm_convert->num_components >= 4) {
-    if (kfilm_convert->pass_combined != PASS_UNUSED) {
+    if (kfilm_convert->pass_combined != PASS_UNUSED && !kfilm_convert->is_refraction_pass) {
       float scale;
       float scale_exposure;
       film_get_scale_and_scale_exposure(kfilm_convert, buffer, &scale, &scale_exposure);
