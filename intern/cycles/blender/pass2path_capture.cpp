@@ -24,6 +24,7 @@
 #include "blender/sync.h"
 #include "blender/util.h"
 
+#include "device/device.h"
 #include "scene/background.h"
 #include "scene/camera.h"
 #include "scene/film.h"
@@ -507,6 +508,25 @@ void configure_session_params_for_capture(SessionParams &params, int samples)
   params.headless = true;
   params.use_auto_tile = false;
   params.samples = max(samples, 1);
+
+  /* When Pass2Path is the active RenderEngine, the Cycles Device panel is hidden and
+   * scene.cycles.device defaults to CPU. Prefer the user's configured GPU device, or
+   * fall back to the first available CUDA/OPTIX GPU, so pass & reference capture stays fast. */
+  if (params.device.type == DEVICE_CPU) {
+    if (params.denoise_device.type != DEVICE_CPU && params.denoise_device.type != DEVICE_NONE) {
+      params.device = params.denoise_device;
+    }
+    else {
+      const vector<DeviceInfo> gpus = Device::available_devices(DEVICE_MASK_OPTIX |
+                                                                DEVICE_MASK_CUDA);
+      for (const DeviceInfo &gpu : gpus) {
+        if (gpu.meets_driver_requirement) {
+          params.device = gpu;
+          break;
+        }
+      }
+    }
+  }
 }
 
 PyObject *captured_pass_to_pytuple(const CapturedPass &cp)
@@ -659,6 +679,7 @@ PyObject *pass2path_capture_py(PyObject * /*self*/, PyObject *args)
     scene->integrator->set_max_glossy_bounce(0);
     scene->integrator->set_max_transmission_bounce(0);
     scene->integrator->set_max_volume_bounce(0);
+    scene->integrator->set_transparent_max_bounce(0);
     scene->integrator->set_refraction_samples(max(refraction_samples, 1));
     scene->integrator->set_use_adaptive_sampling(false);
     scene->integrator->set_use_denoise(false);
@@ -714,7 +735,10 @@ PyObject *pass2path_capture_py(PyObject * /*self*/, PyObject *args)
       }
       scene->object_manager->tag_update(scene, ObjectManager::VISIBILITY_MODIFIED);
 
-      /* Panorama equirectangular camera matching Blender Euler (pi/2, 0, pi). */
+      /* Panorama equirectangular camera matching Blender Euler (pi/2, 0, pi).
+       * IMPORTANT: Reset viewplane and viewport_camera_border to [0, 1] x [0, 1]!
+       * Otherwise the prior perspective/viewport camera's viewplane (e.g. [-2.5, 2.5] x [-1, 1])
+       * wraps longitude and latitude multiple times and mirrors the sky onto the ground. */
       Camera *cam = scene->camera;
       cam->set_camera_type(CAMERA_PANORAMA);
       cam->set_panorama_type(PANORAMA_EQUIRECTANGULAR);
@@ -723,16 +747,25 @@ PyObject *pass2path_capture_py(PyObject * /*self*/, PyObject *args)
       cam->set_longitude_min(-M_PI_F);
       cam->set_longitude_max(M_PI_F);
       cam->set_use_spherical_stereo(false);
+      cam->set_aperturesize(0.0f);
+      cam->set_viewplane_left(0.0f);
+      cam->set_viewplane_right(1.0f);
+      cam->set_viewplane_bottom(0.0f);
+      cam->set_viewplane_top(1.0f);
+      cam->set_border_left(0.0f);
+      cam->set_border_right(1.0f);
+      cam->set_border_bottom(0.0f);
+      cam->set_border_top(1.0f);
+      cam->set_viewport_camera_border_left(0.0f);
+      cam->set_viewport_camera_border_right(1.0f);
+      cam->set_viewport_camera_border_bottom(0.0f);
+      cam->set_viewport_camera_border_top(1.0f);
       cam->set_matrix(
           make_transform(0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f));
       array<Transform> empty_motion;
       cam->set_motion(empty_motion);
       cam->set_full_width(hdri_width);
       cam->set_full_height(hdri_height);
-      cam->set_border_left(0.0f);
-      cam->set_border_right(1.0f);
-      cam->set_border_bottom(0.0f);
-      cam->set_border_top(1.0f);
       cam->tag_modified();
 
       const std::vector<PassRequest> hdri_requests = {{"Combined", PASS_COMBINED, 4}};
