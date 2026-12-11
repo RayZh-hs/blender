@@ -31,4 +31,11 @@ PyObject *pass2path_vp_recalc_py(PyObject *self, PyObject *args);
 PyObject *pass2path_vp_capture_py(PyObject *self, PyObject *args);
 PyObject *pass2path_vp_destroy_py(PyObject *self, PyObject *args);
 
+/* Non-blocking async Cycles & Pass2Path capture jobs for Compare UI. */
+PyObject *pass2path_cycles_async_start_py(PyObject *self, PyObject *args);
+PyObject *pass2path_passes_async_start_py(PyObject *self, PyObject *args);
+PyObject *pass2path_async_status_py(PyObject *self, PyObject *args);
+PyObject *pass2path_async_cancel_py(PyObject *self, PyObject *args);
+PyObject *pass2path_async_collect_py(PyObject *self, PyObject *args);
+
 CCL_NAMESPACE_END

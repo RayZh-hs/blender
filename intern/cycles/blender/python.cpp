@@ -938,6 +938,11 @@ static PyMethodDef methods[] = {
     {"pass2path_vp_recalc", pass2path_vp_recalc_py, METH_VARARGS, ""},
     {"pass2path_vp_capture", pass2path_vp_capture_py, METH_VARARGS, ""},
     {"pass2path_vp_destroy", pass2path_vp_destroy_py, METH_O, ""},
+    {"pass2path_cycles_async_start", pass2path_cycles_async_start_py, METH_VARARGS, ""},
+    {"pass2path_passes_async_start", pass2path_passes_async_start_py, METH_VARARGS, ""},
+    {"pass2path_async_status", pass2path_async_status_py, METH_O, ""},
+    {"pass2path_async_cancel", pass2path_async_cancel_py, METH_O, ""},
+    {"pass2path_async_collect", pass2path_async_collect_py, METH_O, ""},
 
     {nullptr, nullptr, 0, nullptr},
 };

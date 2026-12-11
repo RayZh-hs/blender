@@ -4,9 +4,11 @@
 
 #include "blender/pass2path_capture.h"
 
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -1537,6 +1539,587 @@ PyObject *pass2path_vp_capture_py(PyObject * /*self*/, PyObject *args)
   }
 
   return build_capture_result_dict(captured_passes, captured_hdri, has_hdri);
+}
+
+/* ---------------------------------------------------------------------------
+ * Non-Blocking Async Cycles & Pass2Path Capture Jobs (for Render & Compare UI)
+ * --------------------------------------------------------------------------- */
+
+namespace {
+
+constexpr const char *kAsyncJobCapsuleName = "pass2path.async_job";
+
+struct Pass2PathAsyncJob {
+  blender::RenderEngine dummy_engine{};
+  unique_ptr<Session> session;
+  MemoryOutputDriver *driver_ptr = nullptr;
+  std::thread worker;
+  std::mutex result_mutex;
+
+  bool is_passes_job = false;
+  bool capture_hdri = false;
+  int hdri_width = 1024;
+  int hdri_height = 512;
+  int hdri_samples = 16;
+  std::string layer_name;
+  SessionParams hdri_session_params;
+
+  std::atomic<bool> done{false};
+  std::atomic<bool> cancelled{false};
+  std::atomic<bool> in_hdri_stage{false};
+
+  std::string error_msg;
+  std::unordered_map<std::string, CapturedPass> captured_passes;
+  CapturedPass captured_hdri;
+  CapturedPass captured_combined;
+  bool has_hdri = false;
+
+  void cancel_and_join()
+  {
+    cancelled.store(true);
+    if (session) {
+      session->cancel(true);
+    }
+    if (worker.joinable()) {
+      worker.join();
+    }
+    if (session) {
+      session->set_output_driver(nullptr);
+      session.reset();
+    }
+    driver_ptr = nullptr;
+  }
+
+  ~Pass2PathAsyncJob()
+  {
+    cancel_and_join();
+  }
+};
+
+void pass2path_async_capsule_destructor(PyObject *capsule)
+{
+  auto *job = static_cast<Pass2PathAsyncJob *>(
+      PyCapsule_GetPointer(capsule, kAsyncJobCapsuleName));
+  delete job;
+}
+
+Pass2PathAsyncJob *get_async_job(PyObject *capsule)
+{
+  return static_cast<Pass2PathAsyncJob *>(PyCapsule_GetPointer(capsule, kAsyncJobCapsuleName));
+}
+
+}  // namespace
+
+PyObject *pass2path_cycles_async_start_py(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *py_prefs = nullptr;
+  PyObject *py_data = nullptr;
+  PyObject *py_depsgraph = nullptr;
+  int width = 512;
+  int height = 512;
+  int samples = 64;
+  int use_denoising = 1;
+
+  if (!PyArg_ParseTuple(args,
+                        "OOOiiii",
+                        &py_prefs,
+                        &py_data,
+                        &py_depsgraph,
+                        &width,
+                        &height,
+                        &samples,
+                        &use_denoising))
+  {
+    return nullptr;
+  }
+
+  blender::UserDef *b_userpref = static_cast<blender::UserDef *>(pylong_as_ptr_or_null(py_prefs));
+  blender::Main *b_data = static_cast<blender::Main *>(pylong_as_ptr_or_null(py_data));
+  blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
+      pylong_as_ptr_or_null(py_depsgraph));
+
+  if (b_userpref == nullptr || b_data == nullptr || b_depsgraph == nullptr) {
+    PyErr_SetString(PyExc_ValueError, "preferences, data, and depsgraph pointers are required");
+    return nullptr;
+  }
+
+  blender::Scene *b_scene = DEG_get_evaluated_scene(b_depsgraph);
+  blender::ViewLayer *b_view_layer = DEG_get_evaluated_view_layer(b_depsgraph);
+  if (b_scene == nullptr || b_view_layer == nullptr) {
+    PyErr_SetString(PyExc_RuntimeError, "Evaluated scene or view layer is null");
+    return nullptr;
+  }
+
+  auto *job = new Pass2PathAsyncJob();
+  job->is_passes_job = false;
+  std::string init_error;
+
+  /* Perform fast BlenderSync on the caller's thread so Blender DNA is never touched off-thread. */
+  try {
+    SessionParams session_params = BlenderSync::get_session_params(
+        job->dummy_engine, *b_userpref, *b_scene, true, 1.0f);
+    configure_session_params_for_capture(session_params, samples);
+
+    SceneParams scene_params = BlenderSync::get_scene_params(
+        *b_userpref, *b_data, *b_scene, true, false);
+    scene_params.background = true;
+
+    job->session = make_unique<Session>(session_params, scene_params);
+    Scene *scene = job->session->scene.get();
+
+    {
+      unique_ptr<BlenderSync> sync = make_unique<BlenderSync>(
+          job->dummy_engine, *b_data, *b_scene, scene, false, false, job->session->progress);
+      sync->sync_view_layer(*b_view_layer);
+      sync->sync_camera(b_scene->r, width, height, "");
+      sync->sync_data(b_scene->r,
+                      *b_depsgraph,
+                      nullptr,
+                      nullptr,
+                      nullptr,
+                      width,
+                      height,
+                      session_params.denoise_device);
+    }
+
+    scene->image_manager->device_load_builtin(
+        job->session->device.get(), scene, job->session->progress);
+
+    const std::vector<PassRequest> requests = {{"Combined", PASS_COMBINED, 4}};
+    {
+      const vector<Pass *> old_passes = scene->passes;
+      scene->delete_nodes(set<Pass *>(old_passes.begin(), old_passes.end()));
+      Pass *pass = scene->create_node<Pass>();
+      pass->set_type(PASS_COMBINED);
+      pass->set_name(ustring("Combined"));
+      pass->set_mode(use_denoising ? PassMode::DENOISED : PassMode::NOISY);
+      scene->film->tag_modified();
+    }
+
+    scene->integrator->set_use_denoise(use_denoising != 0);
+    scene->integrator->set_use_adaptive_sampling(false);
+    scene->integrator->tag_update(scene, Integrator::UPDATE_ALL);
+
+    BufferParams buffer_params;
+    buffer_params.width = width;
+    buffer_params.height = height;
+    buffer_params.full_x = 0;
+    buffer_params.full_y = 0;
+    buffer_params.full_width = width;
+    buffer_params.full_height = height;
+    buffer_params.layer = b_view_layer->name;
+    buffer_params.view = "";
+
+    scene->camera->set_full_width(width);
+    scene->camera->set_full_height(height);
+    scene->camera->set_border_left(0.0f);
+    scene->camera->set_border_right(1.0f);
+    scene->camera->set_border_bottom(0.0f);
+    scene->camera->set_border_top(1.0f);
+    scene->camera->tag_modified();
+
+    auto driver = make_unique<MemoryOutputDriver>(requests);
+    job->driver_ptr = driver.get();
+    job->session->set_output_driver(std::move(driver));
+
+    job->session->reset(session_params, buffer_params);
+    job->session->start();
+
+    job->worker = std::thread([job]() {
+      try {
+        job->session->wait();
+        std::lock_guard<std::mutex> lock(job->result_mutex);
+        if (job->cancelled.load()) {
+          /* Cancelled by user. */
+        }
+        else if (job->session->progress.get_error()) {
+          job->error_msg = job->session->progress.get_error_message();
+        }
+        else if (job->driver_ptr != nullptr) {
+          auto it = job->driver_ptr->captured.find("Combined");
+          if (it != job->driver_ptr->captured.end()) {
+            job->captured_combined = std::move(it->second);
+          }
+          else {
+            job->error_msg = "Cycles capture produced no Combined pass";
+          }
+        }
+        job->session->set_output_driver(nullptr);
+        job->driver_ptr = nullptr;
+      }
+      catch (const std::exception &e) {
+        std::lock_guard<std::mutex> lock(job->result_mutex);
+        job->error_msg = e.what();
+      }
+      job->done.store(true);
+    });
+  }
+  catch (const std::exception &e) {
+    init_error = e.what();
+  }
+
+  if (!init_error.empty()) {
+    delete job;
+    PyErr_SetString(PyExc_RuntimeError, init_error.c_str());
+    return nullptr;
+  }
+
+  PyObject *capsule = PyCapsule_New(job, kAsyncJobCapsuleName, pass2path_async_capsule_destructor);
+  if (capsule == nullptr) {
+    delete job;
+    return nullptr;
+  }
+  return capsule;
+}
+
+PyObject *pass2path_passes_async_start_py(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *py_prefs = nullptr;
+  PyObject *py_data = nullptr;
+  PyObject *py_depsgraph = nullptr;
+  int width = 512;
+  int height = 512;
+  int feature_samples = 32;
+  int refraction_samples = 8;
+  int hdri_width = 1024;
+  int hdri_height = 512;
+  int hdri_samples = 16;
+  int capture_hdri = 1;
+  float ao_distance = 1.0f;
+
+  if (!PyArg_ParseTuple(args,
+                        "OOOiiiiiiiif",
+                        &py_prefs,
+                        &py_data,
+                        &py_depsgraph,
+                        &width,
+                        &height,
+                        &feature_samples,
+                        &refraction_samples,
+                        &hdri_width,
+                        &hdri_height,
+                        &hdri_samples,
+                        &capture_hdri,
+                        &ao_distance))
+  {
+    return nullptr;
+  }
+
+  blender::UserDef *b_userpref = static_cast<blender::UserDef *>(pylong_as_ptr_or_null(py_prefs));
+  blender::Main *b_data = static_cast<blender::Main *>(pylong_as_ptr_or_null(py_data));
+  blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
+      pylong_as_ptr_or_null(py_depsgraph));
+
+  if (b_userpref == nullptr || b_data == nullptr || b_depsgraph == nullptr) {
+    PyErr_SetString(PyExc_ValueError, "preferences, data, and depsgraph pointers are required");
+    return nullptr;
+  }
+
+  blender::Scene *b_scene = DEG_get_evaluated_scene(b_depsgraph);
+  blender::ViewLayer *b_view_layer = DEG_get_evaluated_view_layer(b_depsgraph);
+  if (b_scene == nullptr || b_view_layer == nullptr) {
+    PyErr_SetString(PyExc_RuntimeError, "Evaluated scene or view layer is null");
+    return nullptr;
+  }
+
+  auto *job = new Pass2PathAsyncJob();
+  job->is_passes_job = true;
+  job->capture_hdri = (capture_hdri != 0);
+  job->hdri_width = hdri_width;
+  job->hdri_height = hdri_height;
+  job->hdri_samples = max(hdri_samples, 1);
+  job->layer_name = b_view_layer->name;
+  std::string init_error;
+
+  try {
+    SessionParams session_params = BlenderSync::get_session_params(
+        job->dummy_engine, *b_userpref, *b_scene, true, 1.0f);
+    configure_session_params_for_capture(session_params, feature_samples);
+    job->hdri_session_params = session_params;
+    job->hdri_session_params.samples = job->hdri_samples;
+
+    SceneParams scene_params = BlenderSync::get_scene_params(
+        *b_userpref, *b_data, *b_scene, true, false);
+    scene_params.background = true;
+
+    job->session = make_unique<Session>(session_params, scene_params);
+    Scene *scene = job->session->scene.get();
+
+    {
+      unique_ptr<BlenderSync> sync = make_unique<BlenderSync>(
+          job->dummy_engine, *b_data, *b_scene, scene, false, false, job->session->progress);
+      sync->sync_view_layer(*b_view_layer);
+      sync->sync_camera(b_scene->r, width, height, "");
+      sync->sync_data(b_scene->r,
+                      *b_depsgraph,
+                      nullptr,
+                      nullptr,
+                      nullptr,
+                      width,
+                      height,
+                      session_params.denoise_device);
+    }
+
+    scene->image_manager->device_load_builtin(
+        job->session->device.get(), scene, job->session->progress);
+
+    for (Shader *shader : scene->shaders) {
+      if (shader == scene->default_background || shader == scene->default_light ||
+          shader == scene->default_empty || shader == scene->background->get_shader())
+      {
+        continue;
+      }
+      inject_pbr_aovs_into_shader(scene, shader, shader == scene->default_surface);
+    }
+
+    const std::vector<PassRequest> pass_requests = build_pass2path_requests();
+    set_scene_passes(scene, pass_requests);
+
+    int dummy_refr = -1;
+    float dummy_ao = -1.0f;
+    apply_pass2path_integrator_settings(
+        scene, refraction_samples, ao_distance, true, dummy_refr, dummy_ao);
+
+    BufferParams buffer_params;
+    buffer_params.width = width;
+    buffer_params.height = height;
+    buffer_params.full_x = 0;
+    buffer_params.full_y = 0;
+    buffer_params.full_width = width;
+    buffer_params.full_height = height;
+    buffer_params.layer = job->layer_name;
+    buffer_params.view = "";
+
+    scene->camera->set_full_width(width);
+    scene->camera->set_full_height(height);
+    scene->camera->set_border_left(0.0f);
+    scene->camera->set_border_right(1.0f);
+    scene->camera->set_border_bottom(0.0f);
+    scene->camera->set_border_top(1.0f);
+    scene->camera->tag_modified();
+
+    auto driver = make_unique<MemoryOutputDriver>(pass_requests);
+    job->driver_ptr = driver.get();
+    job->session->set_output_driver(std::move(driver));
+
+    job->session->reset(session_params, buffer_params);
+    job->session->start();
+
+    job->worker = std::thread([job]() {
+      try {
+        job->session->wait();
+        bool ok = false;
+        {
+          std::lock_guard<std::mutex> lock(job->result_mutex);
+          if (job->cancelled.load()) {
+            ok = false;
+          }
+          else if (job->session->progress.get_error()) {
+            job->error_msg = job->session->progress.get_error_message();
+          }
+          else if (job->driver_ptr != nullptr) {
+            job->captured_passes = std::move(job->driver_ptr->captured);
+            ok = true;
+          }
+        }
+
+        if (ok && job->capture_hdri && !job->cancelled.load()) {
+          job->in_hdri_stage.store(true);
+          Scene *scene = job->session->scene.get();
+          for (Object *obj : scene->objects) {
+            obj->set_visibility(0);
+          }
+          scene->object_manager->tag_update(scene, ObjectManager::VISIBILITY_MODIFIED);
+
+          Camera *cam = scene->camera;
+          cam->set_camera_type(CAMERA_PANORAMA);
+          cam->set_panorama_type(PANORAMA_EQUIRECTANGULAR);
+          cam->set_latitude_min(-M_PI_2_F);
+          cam->set_latitude_max(M_PI_2_F);
+          cam->set_longitude_min(-M_PI_F);
+          cam->set_longitude_max(M_PI_F);
+          cam->set_use_spherical_stereo(false);
+          cam->set_aperturesize(0.0f);
+          cam->set_viewplane_left(0.0f);
+          cam->set_viewplane_right(1.0f);
+          cam->set_viewplane_bottom(0.0f);
+          cam->set_viewplane_top(1.0f);
+          cam->set_border_left(0.0f);
+          cam->set_border_right(1.0f);
+          cam->set_border_bottom(0.0f);
+          cam->set_border_top(1.0f);
+          cam->set_viewport_camera_border_left(0.0f);
+          cam->set_viewport_camera_border_right(1.0f);
+          cam->set_viewport_camera_border_bottom(0.0f);
+          cam->set_viewport_camera_border_top(1.0f);
+          cam->set_matrix(make_transform(
+              0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f));
+          array<Transform> empty_motion;
+          cam->set_motion(empty_motion);
+          cam->set_full_width(job->hdri_width);
+          cam->set_full_height(job->hdri_height);
+          cam->tag_modified();
+
+          const std::vector<PassRequest> hdri_requests = {{"Combined", PASS_COMBINED, 4}};
+          set_scene_passes(scene, hdri_requests);
+
+          BufferParams hdri_buf;
+          hdri_buf.width = job->hdri_width;
+          hdri_buf.height = job->hdri_height;
+          hdri_buf.full_x = 0;
+          hdri_buf.full_y = 0;
+          hdri_buf.full_width = job->hdri_width;
+          hdri_buf.full_height = job->hdri_height;
+          hdri_buf.layer = job->layer_name;
+          hdri_buf.view = "";
+
+          auto hdri_driver = make_unique<MemoryOutputDriver>(hdri_requests);
+          MemoryOutputDriver *hdri_driver_ptr = hdri_driver.get();
+          job->session->set_output_driver(std::move(hdri_driver));
+          job->driver_ptr = hdri_driver_ptr;
+
+          job->session->progress.reset();
+          job->session->reset(job->hdri_session_params, hdri_buf);
+          job->session->start();
+          job->session->wait();
+
+          std::lock_guard<std::mutex> lock(job->result_mutex);
+          if (job->cancelled.load()) {
+            /* Cancelled. */
+          }
+          else if (job->session->progress.get_error()) {
+            job->error_msg = job->session->progress.get_error_message();
+          }
+          else {
+            auto it = hdri_driver_ptr->captured.find("Combined");
+            if (it != hdri_driver_ptr->captured.end()) {
+              const CapturedPass &rgba = it->second;
+              job->captured_hdri.width = rgba.width;
+              job->captured_hdri.height = rgba.height;
+              job->captured_hdri.channels = 3;
+              const size_t npix = size_t(rgba.width) * size_t(rgba.height);
+              job->captured_hdri.pixels.resize(npix * 3);
+              for (size_t i = 0; i < npix; ++i) {
+                job->captured_hdri.pixels[i * 3 + 0] = rgba.pixels[i * 4 + 0];
+                job->captured_hdri.pixels[i * 3 + 1] = rgba.pixels[i * 4 + 1];
+                job->captured_hdri.pixels[i * 3 + 2] = rgba.pixels[i * 4 + 2];
+              }
+              job->has_hdri = true;
+            }
+          }
+        }
+
+        job->session->set_output_driver(nullptr);
+        job->driver_ptr = nullptr;
+      }
+      catch (const std::exception &e) {
+        std::lock_guard<std::mutex> lock(job->result_mutex);
+        job->error_msg = e.what();
+      }
+      job->done.store(true);
+    });
+  }
+  catch (const std::exception &e) {
+    init_error = e.what();
+  }
+
+  if (!init_error.empty()) {
+    delete job;
+    PyErr_SetString(PyExc_RuntimeError, init_error.c_str());
+    return nullptr;
+  }
+
+  PyObject *capsule = PyCapsule_New(job, kAsyncJobCapsuleName, pass2path_async_capsule_destructor);
+  if (capsule == nullptr) {
+    delete job;
+    return nullptr;
+  }
+  return capsule;
+}
+
+PyObject *pass2path_async_status_py(PyObject * /*self*/, PyObject *capsule)
+{
+  Pass2PathAsyncJob *job = get_async_job(capsule);
+  if (job == nullptr) {
+    return nullptr;
+  }
+
+  const bool done = job->done.load();
+  double prog = done ? 1.0 : 0.0;
+  std::string status_str;
+  std::string err_str;
+
+  if (!done && job->session) {
+    const double raw_prog = job->session->progress.get_progress();
+    if (job->is_passes_job && job->capture_hdri) {
+      prog = job->in_hdri_stage.load() ? (0.85 + 0.15 * raw_prog) : (0.85 * raw_prog);
+    }
+    else {
+      prog = raw_prog;
+    }
+    string st, sub;
+    job->session->progress.get_status(st, sub);
+    if (!sub.empty()) {
+      status_str = sub;
+    }
+    else if (!st.empty()) {
+      status_str = st;
+    }
+  }
+  else {
+    std::lock_guard<std::mutex> lock(job->result_mutex);
+    err_str = job->error_msg;
+  }
+
+  PyObject *err_obj = err_str.empty() ? Py_NewRef(Py_None) : PyUnicode_FromString(err_str.c_str());
+  PyObject *tup = Py_BuildValue("(OdsN)", done ? Py_True : Py_False, prog, status_str.c_str(), err_obj);
+  return tup;
+}
+
+PyObject *pass2path_async_cancel_py(PyObject * /*self*/, PyObject *capsule)
+{
+  Pass2PathAsyncJob *job = get_async_job(capsule);
+  if (job == nullptr) {
+    return nullptr;
+  }
+  Py_BEGIN_ALLOW_THREADS;
+  job->cancelled.store(true);
+  if (job->session) {
+    job->session->cancel(true);
+  }
+  Py_END_ALLOW_THREADS;
+  Py_RETURN_NONE;
+}
+
+PyObject *pass2path_async_collect_py(PyObject * /*self*/, PyObject *capsule)
+{
+  Pass2PathAsyncJob *job = get_async_job(capsule);
+  if (job == nullptr) {
+    return nullptr;
+  }
+
+  Py_BEGIN_ALLOW_THREADS;
+  if (job->worker.joinable()) {
+    job->worker.join();
+  }
+  if (job->session) {
+    job->session->set_output_driver(nullptr);
+    job->session.reset();
+  }
+  Py_END_ALLOW_THREADS;
+
+  std::lock_guard<std::mutex> lock(job->result_mutex);
+  if (job->cancelled.load()) {
+    Py_RETURN_NONE;
+  }
+  if (!job->error_msg.empty()) {
+    PyErr_SetString(PyExc_RuntimeError, job->error_msg.c_str());
+    return nullptr;
+  }
+  if (job->is_passes_job) {
+    return build_capture_result_dict(job->captured_passes, job->captured_hdri, job->has_hdri);
+  }
+  return captured_pass_to_pytuple(job->captured_combined);
 }
 
 CCL_NAMESPACE_END
