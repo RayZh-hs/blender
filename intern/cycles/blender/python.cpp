@@ -7,6 +7,7 @@
 #include "blender/CCL_api.h"
 
 #include "blender/device.h"
+#include "blender/pass2path_capture.h"
 #include "blender/session.h"
 #include "blender/sync.h"
 #include "blender/util.h"
@@ -929,6 +930,10 @@ static PyMethodDef methods[] = {
 
     /* Texture cache */
     {"maketx", (PyCFunction)maketx_func, METH_VARARGS | METH_KEYWORDS, ""},
+
+    /* Pass2Path in-process pass & Cycles capture */
+    {"pass2path_capture", pass2path_capture_py, METH_VARARGS, ""},
+    {"pass2path_capture_cycles", pass2path_capture_cycles_py, METH_VARARGS, ""},
 
     {nullptr, nullptr, 0, nullptr},
 };

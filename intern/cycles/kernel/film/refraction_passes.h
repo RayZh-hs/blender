@@ -264,7 +264,7 @@ ccl_device_inline int refraction_microfacet_sample(KernelGlobals kg,
   const float m_inv_eta = safe_divide(1.0f, m_eta);
   const float alpha_x = bsdf->alpha_x;
   const float alpha_y = bsdf->alpha_y;
-  bool m_singular = roughness_is_almost_specular(alpha_x, alpha_y);
+  bool m_singular = alpha_is_almost_specular(alpha_x, alpha_y);
 
   float3 H;
   float3 local_H = make_float3(0.0f, 0.0f, 1.0f);
@@ -297,9 +297,9 @@ ccl_device_inline int refraction_microfacet_sample(KernelGlobals kg,
   }
 
   float cos_HO = 0.0f;
-  Spectrum reflectance = zero_spectrum();
-  Spectrum transmittance = zero_spectrum();
-  microfacet_fresnel(kg, bsdf, cos_HI, &cos_HO, &reflectance, &transmittance);
+  const FresnelCoeff coeff = microfacet_fresnel(kg, bsdf, cos_HI, &cos_HO);
+  const Spectrum reflectance = coeff.reflectance;
+  const Spectrum transmittance = coeff.transmittance;
 
   bool do_refract = !is_zero(transmittance);
   if (!do_refract) {
@@ -421,7 +421,7 @@ ccl_device_inline int reflection_microfacet_sample(KernelGlobals kg,
 
   const float alpha_x = bsdf->alpha_x;
   const float alpha_y = bsdf->alpha_y;
-  const bool m_singular = roughness_is_almost_specular(alpha_x, alpha_y);
+  const bool m_singular = alpha_is_almost_specular(alpha_x, alpha_y);
 
   float3 H;
   float3 local_H = make_float3(0.0f, 0.0f, 1.0f);
@@ -460,9 +460,9 @@ ccl_device_inline int reflection_microfacet_sample(KernelGlobals kg,
   }
 
   float cos_HO = 0.0f;
-  Spectrum reflectance = zero_spectrum();
-  Spectrum transmittance = zero_spectrum();
-  microfacet_fresnel(kg, bsdf, cos_HI, &cos_HO, &reflectance, &transmittance);
+  const FresnelCoeff coeff = microfacet_fresnel(kg, bsdf, cos_HI, &cos_HO);
+  const Spectrum reflectance = coeff.reflectance;
+  const Spectrum transmittance = coeff.transmittance;
   if (is_zero(reflectance)) {
     return LABEL_NONE;
   }

@@ -1,0 +1,977 @@
+/* SPDX-FileCopyrightText: 2026 Pass2Path Team
+ *
+ * SPDX-License-Identifier: Apache-2.0 */
+
+#include "blender/pass2path_capture.h"
+
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "DNA_camera_types.h"
+#include "DNA_scene_types.h"
+#include "DNA_screen_types.h"
+#include "DNA_userdef_types.h"
+#include "DNA_view3d_types.h"
+
+#include "DEG_depsgraph_query.hh"
+
+#include "RE_engine.h"
+
+#include "blender/device.h"
+#include "blender/session.h"
+#include "blender/sync.h"
+#include "blender/util.h"
+
+#include "scene/background.h"
+#include "scene/camera.h"
+#include "scene/film.h"
+#include "scene/image.h"
+#include "scene/integrator.h"
+#include "scene/object.h"
+#include "scene/pass.h"
+#include "scene/scene.h"
+#include "scene/shader.h"
+#include "scene/shader_graph.h"
+#include "scene/shader_nodes.h"
+#include "session/output_driver.h"
+#include "session/session.h"
+
+#include "util/math.h"
+#include "util/transform.h"
+
+CCL_NAMESPACE_BEGIN
+
+namespace {
+
+void *pylong_as_ptr_or_null(PyObject *obj)
+{
+  if (obj == nullptr || obj == Py_None) {
+    return nullptr;
+  }
+  return PyLong_AsVoidPtr(obj);
+}
+
+struct CapturedPass {
+  int width = 0;
+  int height = 0;
+  int channels = 0;
+  std::vector<float> pixels;
+};
+
+struct PassRequest {
+  const char *name;
+  PassType type;
+  int channels;
+};
+
+class MemoryOutputDriver : public OutputDriver {
+ public:
+  explicit MemoryOutputDriver(std::vector<PassRequest> requests) : requests_(std::move(requests)) {}
+
+  void write_render_tile(const Tile &tile) override
+  {
+    const int w = tile.size.x;
+    const int h = tile.size.y;
+    if (w <= 0 || h <= 0) {
+      return;
+    }
+    for (const PassRequest &req : requests_) {
+      CapturedPass &dst = captured[req.name];
+      dst.width = w;
+      dst.height = h;
+      dst.channels = req.channels;
+      dst.pixels.assign(size_t(w) * size_t(h) * size_t(req.channels), 0.0f);
+      tile.get_pass_pixels(req.name, req.channels, dst.pixels.data());
+    }
+  }
+
+  std::unordered_map<std::string, CapturedPass> captured;
+
+ private:
+  std::vector<PassRequest> requests_;
+};
+
+/* ---------------------------------------------------------------------------
+ * In-memory Cycles ShaderGraph PBR AOV injector (mirrors Pass2Path pbr_aovs.py)
+ * --------------------------------------------------------------------------- */
+
+struct SocketOrValue {
+  ShaderOutput *link = nullptr;
+  float3 color = zero_float3();
+  float scalar = 0.0f;
+  bool is_color = false;
+
+  static SocketOrValue from_float(float v)
+  {
+    SocketOrValue r;
+    r.scalar = v;
+    r.color = make_float3(v, v, v);
+    r.is_color = false;
+    return r;
+  }
+
+  static SocketOrValue from_color(float3 c)
+  {
+    SocketOrValue r;
+    r.color = c;
+    r.scalar = average(c);
+    r.is_color = true;
+    return r;
+  }
+
+  static SocketOrValue from_output(ShaderOutput *out, bool color)
+  {
+    SocketOrValue r;
+    r.link = out;
+    r.is_color = color;
+    return r;
+  }
+};
+
+struct PbrValues {
+  SocketOrValue BaseColor;
+  SocketOrValue Roughness;
+  SocketOrValue Metallic;
+  SocketOrValue IOR;
+  SocketOrValue Transmission;
+  SocketOrValue SpecularIORLevel;
+  SocketOrValue SurfaceAlpha;
+  SocketOrValue CoatWeight;
+  SocketOrValue CoatRoughness;
+  SocketOrValue Anisotropic;
+  SocketOrValue SubsurfaceWeight;
+  SocketOrValue EmissionColor;
+  SocketOrValue EmissionStrength;
+  SocketOrValue SurfaceMask;
+  SocketOrValue PBRApproximate;
+  SocketOrValue ShadingNormal;
+  SocketOrValue GeometricNormal;
+};
+
+SocketOrValue read_input_float(ShaderNode *node, const char *socket_name, float fallback)
+{
+  ShaderInput *in = node->input(socket_name);
+  if (in == nullptr) {
+    return SocketOrValue::from_float(fallback);
+  }
+  if (in->link != nullptr) {
+    return SocketOrValue::from_output(in->link, false);
+  }
+  return SocketOrValue::from_float(node->get_float(in->socket_type));
+}
+
+SocketOrValue read_input_color(ShaderNode *node, const char *socket_name, float3 fallback)
+{
+  ShaderInput *in = node->input(socket_name);
+  if (in == nullptr) {
+    return SocketOrValue::from_color(fallback);
+  }
+  if (in->link != nullptr) {
+    return SocketOrValue::from_output(in->link, true);
+  }
+  return SocketOrValue::from_color(node->get_float3(in->socket_type));
+}
+
+void feed_socket(ShaderGraph *graph, const SocketOrValue &val, ShaderInput *dst)
+{
+  if (dst == nullptr) {
+    return;
+  }
+  if (val.link != nullptr) {
+    graph->connect(val.link, dst);
+  }
+  else if (dst->type() == SocketType::FLOAT) {
+    dst->set(val.scalar);
+  }
+  else {
+    dst->set(val.color);
+  }
+}
+
+SocketOrValue mix_sv(ShaderGraph *graph,
+                     const SocketOrValue &a,
+                     const SocketOrValue &b,
+                     const SocketOrValue &fac,
+                     bool is_color)
+{
+  if (fac.link == nullptr) {
+    const float f = saturatef(fac.scalar);
+    if (f <= 0.0f) {
+      return a;
+    }
+    if (f >= 1.0f) {
+      return b;
+    }
+    if (a.link == nullptr && b.link == nullptr) {
+      if (is_color) {
+        return SocketOrValue::from_color(a.color * (1.0f - f) + b.color * f);
+      }
+      return SocketOrValue::from_float(a.scalar * (1.0f - f) + b.scalar * f);
+    }
+  }
+  if (is_color) {
+    MixColorNode *mix = graph->create_node<MixColorNode>();
+    mix->set_blend_type(NODE_MIX_BLEND);
+    mix->set_use_clamp(true);
+    mix->set_use_clamp_result(false);
+    feed_socket(graph, fac, mix->input("Factor"));
+    feed_socket(graph, a, mix->input("A"));
+    feed_socket(graph, b, mix->input("B"));
+    return SocketOrValue::from_output(mix->output("Result"), true);
+  }
+  MixFloatNode *mix = graph->create_node<MixFloatNode>();
+  mix->set_use_clamp(true);
+  feed_socket(graph, fac, mix->input("Factor"));
+  feed_socket(graph, a, mix->input("A"));
+  feed_socket(graph, b, mix->input("B"));
+  return SocketOrValue::from_output(mix->output("Result"), false);
+}
+
+PbrValues make_default_pbr(ShaderGraph *graph, GeometryNode *&geo)
+{
+  if (geo == nullptr) {
+    geo = graph->create_node<GeometryNode>();
+  }
+  PbrValues v;
+  v.BaseColor = SocketOrValue::from_color(zero_float3());
+  v.Roughness = SocketOrValue::from_float(0.5f);
+  v.Metallic = SocketOrValue::from_float(0.0f);
+  v.IOR = SocketOrValue::from_float(1.5f);
+  v.Transmission = SocketOrValue::from_float(0.0f);
+  v.SpecularIORLevel = SocketOrValue::from_float(0.5f);
+  v.SurfaceAlpha = SocketOrValue::from_float(1.0f);
+  v.CoatWeight = SocketOrValue::from_float(0.0f);
+  v.CoatRoughness = SocketOrValue::from_float(0.03f);
+  v.Anisotropic = SocketOrValue::from_float(0.0f);
+  v.SubsurfaceWeight = SocketOrValue::from_float(0.0f);
+  v.EmissionColor = SocketOrValue::from_color(zero_float3());
+  v.EmissionStrength = SocketOrValue::from_float(0.0f);
+  v.SurfaceMask = SocketOrValue::from_float(1.0f);
+  v.PBRApproximate = SocketOrValue::from_float(0.0f);
+  v.ShadingNormal = SocketOrValue::from_output(geo->output("Normal"), true);
+  v.GeometricNormal = SocketOrValue::from_output(geo->output("True Normal"), true);
+  return v;
+}
+
+PbrValues extract_pbr_from_closure(ShaderGraph *graph,
+                                   ShaderInput *closure_input,
+                                   GeometryNode *&geo,
+                                   int depth = 0)
+{
+  PbrValues v = make_default_pbr(graph, geo);
+  if (closure_input == nullptr || closure_input->link == nullptr || depth > 32) {
+    v.SurfaceAlpha = SocketOrValue::from_float(0.0f);
+    v.SurfaceMask = SocketOrValue::from_float(0.0f);
+    return v;
+  }
+
+  ShaderNode *node = closure_input->link->parent;
+  if (node == nullptr) {
+    return v;
+  }
+
+  if (auto *mix_node = dynamic_cast<MixClosureNode *>(node)) {
+    SocketOrValue fac = read_input_float(mix_node, "Fac", 0.5f);
+    PbrValues a = extract_pbr_from_closure(graph, mix_node->input("Closure1"), geo, depth + 1);
+    PbrValues b = extract_pbr_from_closure(graph, mix_node->input("Closure2"), geo, depth + 1);
+    v.BaseColor = mix_sv(graph, a.BaseColor, b.BaseColor, fac, true);
+    v.Roughness = mix_sv(graph, a.Roughness, b.Roughness, fac, false);
+    v.Metallic = mix_sv(graph, a.Metallic, b.Metallic, fac, false);
+    v.IOR = mix_sv(graph, a.IOR, b.IOR, fac, false);
+    v.Transmission = mix_sv(graph, a.Transmission, b.Transmission, fac, false);
+    v.SpecularIORLevel = mix_sv(graph, a.SpecularIORLevel, b.SpecularIORLevel, fac, false);
+    v.SurfaceAlpha = mix_sv(graph, a.SurfaceAlpha, b.SurfaceAlpha, fac, false);
+    v.CoatWeight = mix_sv(graph, a.CoatWeight, b.CoatWeight, fac, false);
+    v.CoatRoughness = mix_sv(graph, a.CoatRoughness, b.CoatRoughness, fac, false);
+    v.Anisotropic = mix_sv(graph, a.Anisotropic, b.Anisotropic, fac, false);
+    v.SubsurfaceWeight = mix_sv(graph, a.SubsurfaceWeight, b.SubsurfaceWeight, fac, false);
+    v.EmissionColor = mix_sv(graph, a.EmissionColor, b.EmissionColor, fac, true);
+    v.EmissionStrength = mix_sv(graph, a.EmissionStrength, b.EmissionStrength, fac, false);
+    v.SurfaceMask = mix_sv(graph, a.SurfaceMask, b.SurfaceMask, fac, false);
+    v.PBRApproximate = SocketOrValue::from_float(1.0f);
+    v.ShadingNormal = mix_sv(graph, a.ShadingNormal, b.ShadingNormal, fac, true);
+    v.GeometricNormal = mix_sv(graph, a.GeometricNormal, b.GeometricNormal, fac, true);
+    return v;
+  }
+
+  if (auto *add_node = dynamic_cast<AddClosureNode *>(node)) {
+    SocketOrValue fac = SocketOrValue::from_float(0.5f);
+    PbrValues a = extract_pbr_from_closure(graph, add_node->input("Closure1"), geo, depth + 1);
+    PbrValues b = extract_pbr_from_closure(graph, add_node->input("Closure2"), geo, depth + 1);
+    v.BaseColor = mix_sv(graph, a.BaseColor, b.BaseColor, fac, true);
+    v.Roughness = mix_sv(graph, a.Roughness, b.Roughness, fac, false);
+    v.Metallic = mix_sv(graph, a.Metallic, b.Metallic, fac, false);
+    v.IOR = mix_sv(graph, a.IOR, b.IOR, fac, false);
+    v.Transmission = mix_sv(graph, a.Transmission, b.Transmission, fac, false);
+    v.SpecularIORLevel = mix_sv(graph, a.SpecularIORLevel, b.SpecularIORLevel, fac, false);
+    v.SurfaceAlpha = mix_sv(graph, a.SurfaceAlpha, b.SurfaceAlpha, fac, false);
+    v.CoatWeight = mix_sv(graph, a.CoatWeight, b.CoatWeight, fac, false);
+    v.CoatRoughness = mix_sv(graph, a.CoatRoughness, b.CoatRoughness, fac, false);
+    v.Anisotropic = mix_sv(graph, a.Anisotropic, b.Anisotropic, fac, false);
+    v.SubsurfaceWeight = mix_sv(graph, a.SubsurfaceWeight, b.SubsurfaceWeight, fac, false);
+    v.EmissionColor = mix_sv(graph, a.EmissionColor, b.EmissionColor, fac, true);
+    v.EmissionStrength = mix_sv(graph, a.EmissionStrength, b.EmissionStrength, fac, false);
+    v.SurfaceMask = mix_sv(graph, a.SurfaceMask, b.SurfaceMask, fac, false);
+    v.PBRApproximate = SocketOrValue::from_float(1.0f);
+    v.ShadingNormal = mix_sv(graph, a.ShadingNormal, b.ShadingNormal, fac, true);
+    v.GeometricNormal = mix_sv(graph, a.GeometricNormal, b.GeometricNormal, fac, true);
+    return v;
+  }
+
+  /* Extract shading normal if present and linked on the BSDF node. */
+  if (ShaderInput *n_in = node->input("Normal")) {
+    if (n_in->link != nullptr) {
+      v.ShadingNormal = SocketOrValue::from_output(n_in->link, true);
+    }
+  }
+
+  if (dynamic_cast<PrincipledBsdfNode *>(node)) {
+    v.BaseColor = read_input_color(node, "Base Color", make_float3(0.8f, 0.8f, 0.8f));
+    v.Roughness = read_input_float(node, "Roughness", 0.5f);
+    v.Metallic = read_input_float(node, "Metallic", 0.0f);
+    v.IOR = read_input_float(node, "IOR", 1.5f);
+    v.Transmission = read_input_float(node, "Transmission Weight", 0.0f);
+    v.SpecularIORLevel = read_input_float(node, "Specular IOR Level", 0.5f);
+    v.SurfaceAlpha = read_input_float(node, "Alpha", 1.0f);
+    v.CoatWeight = read_input_float(node, "Coat Weight", 0.0f);
+    v.CoatRoughness = read_input_float(node, "Coat Roughness", 0.03f);
+    v.Anisotropic = read_input_float(node, "Anisotropic", 0.0f);
+    v.SubsurfaceWeight = read_input_float(node, "Subsurface Weight", 0.0f);
+    v.EmissionColor = read_input_color(node, "Emission Color", zero_float3());
+    v.EmissionStrength = read_input_float(node, "Emission Strength", 0.0f);
+    return v;
+  }
+
+  v.PBRApproximate = SocketOrValue::from_float(1.0f);
+
+  if (dynamic_cast<DiffuseBsdfNode *>(node)) {
+    v.BaseColor = read_input_color(node, "Color", make_float3(0.8f, 0.8f, 0.8f));
+    v.Roughness = read_input_float(node, "Roughness", 0.5f);
+  }
+  else if (dynamic_cast<GlossyBsdfNode *>(node)) {
+    v.BaseColor = read_input_color(node, "Color", make_float3(0.8f, 0.8f, 0.8f));
+    v.Roughness = read_input_float(node, "Roughness", 0.5f);
+    v.Anisotropic = read_input_float(node, "Anisotropy", 0.0f);
+    v.Metallic = SocketOrValue::from_float(1.0f);
+  }
+  else if (dynamic_cast<MetallicBsdfNode *>(node)) {
+    v.BaseColor = read_input_color(node, "Base Color", make_float3(0.617f, 0.577f, 0.540f));
+    v.Roughness = read_input_float(node, "Roughness", 0.5f);
+    v.Anisotropic = read_input_float(node, "Anisotropy", 0.0f);
+    v.Metallic = SocketOrValue::from_float(1.0f);
+  }
+  else if (dynamic_cast<GlassBsdfNode *>(node) || dynamic_cast<RefractionBsdfNode *>(node)) {
+    v.BaseColor = read_input_color(node, "Color", one_float3());
+    v.Roughness = read_input_float(node, "Roughness", 0.0f);
+    v.IOR = read_input_float(node, "IOR", 1.45f);
+    v.Transmission = SocketOrValue::from_float(1.0f);
+  }
+  else if (dynamic_cast<TranslucentBsdfNode *>(node)) {
+    v.BaseColor = read_input_color(node, "Color", make_float3(0.8f, 0.8f, 0.8f));
+    v.Transmission = SocketOrValue::from_float(1.0f);
+  }
+  else if (dynamic_cast<TransparentBsdfNode *>(node)) {
+    v.BaseColor = read_input_color(node, "Color", one_float3());
+    v.SurfaceAlpha = SocketOrValue::from_float(0.0f);
+  }
+  else if (dynamic_cast<EmissionNode *>(node)) {
+    v.BaseColor = read_input_color(node, "Color", one_float3());
+    v.EmissionColor = v.BaseColor;
+    v.EmissionStrength = read_input_float(node, "Strength", 1.0f);
+  }
+
+  return v;
+}
+
+void attach_aov(ShaderGraph *graph, const char *name, const SocketOrValue &val, bool is_color)
+{
+  OutputAOVNode *aov = graph->create_node<OutputAOVNode>();
+  aov->set_name(ustring(name));
+  feed_socket(graph, val, aov->input(is_color ? "Color" : "Value"));
+}
+
+void inject_pbr_aovs_into_shader(Scene *scene, Shader *shader, bool is_default_surface)
+{
+  if (shader == nullptr || shader->graph == nullptr) {
+    return;
+  }
+  ShaderGraph *graph = shader->graph.get();
+  ShaderNode *out = graph->output();
+  if (out == nullptr) {
+    return;
+  }
+
+  GeometryNode *geo = nullptr;
+  PbrValues v;
+  if (is_default_surface) {
+    v = make_default_pbr(graph, geo);
+    v.BaseColor = SocketOrValue::from_color(make_float3(0.8f, 0.8f, 0.8f));
+    v.Roughness = SocketOrValue::from_float(0.5f);
+  }
+  else {
+    v = extract_pbr_from_closure(graph, out->input("Surface"), geo);
+  }
+
+  attach_aov(graph, "BaseColor", v.BaseColor, true);
+  attach_aov(graph, "Roughness", v.Roughness, false);
+  attach_aov(graph, "Metallic", v.Metallic, false);
+  attach_aov(graph, "IOR", v.IOR, false);
+  attach_aov(graph, "Transmission", v.Transmission, false);
+  attach_aov(graph, "SpecularIORLevel", v.SpecularIORLevel, false);
+  attach_aov(graph, "SurfaceAlpha", v.SurfaceAlpha, false);
+  attach_aov(graph, "CoatWeight", v.CoatWeight, false);
+  attach_aov(graph, "CoatRoughness", v.CoatRoughness, false);
+  attach_aov(graph, "Anisotropic", v.Anisotropic, false);
+  attach_aov(graph, "SubsurfaceWeight", v.SubsurfaceWeight, false);
+  attach_aov(graph, "EmissionColor", v.EmissionColor, true);
+  attach_aov(graph, "EmissionStrength", v.EmissionStrength, false);
+  attach_aov(graph, "SurfaceMask", v.SurfaceMask, false);
+  attach_aov(graph, "PBRApproximate", v.PBRApproximate, false);
+  attach_aov(graph, "ShadingNormal", v.ShadingNormal, true);
+  attach_aov(graph, "GeometricNormal", v.GeometricNormal, true);
+
+  shader->tag_update(scene);
+}
+
+std::vector<PassRequest> build_pass2path_requests()
+{
+  return {
+      {"Combined", PASS_COMBINED, 4},
+      {"Depth", PASS_DEPTH, 1},
+      {"Normal", PASS_NORMAL, 3},
+      {"Position", PASS_POSITION, 3},
+      {"Ambient Occlusion", PASS_AO, 3},
+      {"Diffuse Direct", PASS_DIFFUSE_DIRECT, 3},
+      {"Glossy Direct", PASS_GLOSSY_DIRECT, 3},
+      /* v5 + v6 Refraction passes */
+      {"Refraction Albedo", PASS_REFRACTION_ALBEDO, 3},
+      {"Refraction Normal", PASS_REFRACTION_NORMAL, 3},
+      {"Refraction Depth", PASS_REFRACTION_DEPTH, 1},
+      {"Refraction Roughness", PASS_REFRACTION_ROUGHNESS, 1},
+      {"Refraction Metallic", PASS_REFRACTION_METALLIC, 1},
+      {"Refraction Emission", PASS_REFRACTION_EMISSION, 3},
+      {"Refraction Direct", PASS_REFRACTION_DIRECT, 3},
+      {"Refraction Position", PASS_REFRACTION_POSITION, 3},
+      {"Refraction Throughput", PASS_REFRACTION_THROUGHPUT, 3},
+      {"Refraction Direction", PASS_REFRACTION_DIRECTION, 3},
+      {"Refraction Mask", PASS_REFRACTION_MASK, 1},
+      /* v6 Reflection passes */
+      {"Reflection Albedo", PASS_REFLECTION_ALBEDO, 3},
+      {"Reflection Normal", PASS_REFLECTION_NORMAL, 3},
+      {"Reflection Depth", PASS_REFLECTION_DEPTH, 1},
+      {"Reflection Emission", PASS_REFLECTION_EMISSION, 3},
+      {"Reflection Direct", PASS_REFLECTION_DIRECT, 3},
+      {"Reflection Throughput", PASS_REFLECTION_THROUGHPUT, 3},
+      {"Reflection Direction", PASS_REFLECTION_DIRECTION, 3},
+      {"Reflection Mask", PASS_REFLECTION_MASK, 1},
+      /* 17 PBR AOV passes */
+      {"BaseColor", PASS_AOV_COLOR, 3},
+      {"Roughness", PASS_AOV_VALUE, 1},
+      {"Metallic", PASS_AOV_VALUE, 1},
+      {"IOR", PASS_AOV_VALUE, 1},
+      {"Transmission", PASS_AOV_VALUE, 1},
+      {"SpecularIORLevel", PASS_AOV_VALUE, 1},
+      {"SurfaceAlpha", PASS_AOV_VALUE, 1},
+      {"CoatWeight", PASS_AOV_VALUE, 1},
+      {"CoatRoughness", PASS_AOV_VALUE, 1},
+      {"Anisotropic", PASS_AOV_VALUE, 1},
+      {"SubsurfaceWeight", PASS_AOV_VALUE, 1},
+      {"EmissionColor", PASS_AOV_COLOR, 3},
+      {"EmissionStrength", PASS_AOV_VALUE, 1},
+      {"SurfaceMask", PASS_AOV_VALUE, 1},
+      {"PBRApproximate", PASS_AOV_VALUE, 1},
+      {"ShadingNormal", PASS_AOV_COLOR, 3},
+      {"GeometricNormal", PASS_AOV_COLOR, 3},
+  };
+}
+
+void set_scene_passes(Scene *scene, const std::vector<PassRequest> &requests)
+{
+  const vector<Pass *> old_passes = scene->passes;
+  scene->delete_nodes(set<Pass *>(old_passes.begin(), old_passes.end()));
+
+  for (const PassRequest &req : requests) {
+    Pass *pass = scene->create_node<Pass>();
+    pass->set_type(req.type);
+    pass->set_name(ustring(req.name));
+    pass->set_mode(PassMode::NOISY);
+  }
+  scene->film->tag_modified();
+}
+
+void configure_session_params_for_capture(SessionParams &params, int samples)
+{
+  params.background = true;
+  params.headless = true;
+  params.use_auto_tile = false;
+  params.samples = max(samples, 1);
+}
+
+PyObject *captured_pass_to_pytuple(const CapturedPass &cp)
+{
+  PyObject *bytes_obj = PyBytes_FromStringAndSize(
+      reinterpret_cast<const char *>(cp.pixels.data()),
+      Py_ssize_t(cp.pixels.size() * sizeof(float)));
+  if (bytes_obj == nullptr) {
+    return nullptr;
+  }
+  PyObject *tup = Py_BuildValue("(iiiN)", cp.width, cp.height, cp.channels, bytes_obj);
+  return tup;
+}
+
+}  // namespace
+
+PyObject *pass2path_capture_py(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *py_engine = nullptr;
+  PyObject *py_prefs = nullptr;
+  PyObject *py_data = nullptr;
+  PyObject *py_depsgraph = nullptr;
+  PyObject *py_screen = nullptr;
+  PyObject *py_v3d = nullptr;
+  PyObject *py_rv3d = nullptr;
+  int width = 512;
+  int height = 512;
+  int feature_samples = 32;
+  int refraction_samples = 8;
+  int hdri_width = 1024;
+  int hdri_height = 512;
+  int hdri_samples = 16;
+  int capture_hdri = 1;
+  float ao_distance = 1.0f;
+
+  if (!PyArg_ParseTuple(args,
+                        "OOOOOOOiiiiiiiif",
+                        &py_engine,
+                        &py_prefs,
+                        &py_data,
+                        &py_depsgraph,
+                        &py_screen,
+                        &py_v3d,
+                        &py_rv3d,
+                        &width,
+                        &height,
+                        &feature_samples,
+                        &refraction_samples,
+                        &hdri_width,
+                        &hdri_height,
+                        &hdri_samples,
+                        &capture_hdri,
+                        &ao_distance))
+  {
+    return nullptr;
+  }
+
+  if (width < 1 || height < 1) {
+    PyErr_SetString(PyExc_ValueError, "width and height must be positive");
+    return nullptr;
+  }
+
+  blender::RenderEngine dummy_engine{};
+  blender::RenderEngine *b_engine = static_cast<blender::RenderEngine *>(
+      pylong_as_ptr_or_null(py_engine));
+  if (b_engine == nullptr) {
+    b_engine = &dummy_engine;
+  }
+
+  blender::UserDef *b_userpref = static_cast<blender::UserDef *>(pylong_as_ptr_or_null(py_prefs));
+  blender::Main *b_data = static_cast<blender::Main *>(pylong_as_ptr_or_null(py_data));
+  blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
+      pylong_as_ptr_or_null(py_depsgraph));
+  blender::bScreen *b_screen = static_cast<blender::bScreen *>(pylong_as_ptr_or_null(py_screen));
+  blender::View3D *b_v3d = static_cast<blender::View3D *>(pylong_as_ptr_or_null(py_v3d));
+  blender::RegionView3D *b_rv3d = static_cast<blender::RegionView3D *>(
+      pylong_as_ptr_or_null(py_rv3d));
+
+  if (b_userpref == nullptr || b_data == nullptr || b_depsgraph == nullptr) {
+    PyErr_SetString(PyExc_ValueError, "preferences, data, and depsgraph pointers are required");
+    return nullptr;
+  }
+
+  blender::Scene *b_scene = DEG_get_evaluated_scene(b_depsgraph);
+  blender::ViewLayer *b_view_layer = DEG_get_evaluated_view_layer(b_depsgraph);
+  if (b_scene == nullptr || b_view_layer == nullptr) {
+    PyErr_SetString(PyExc_RuntimeError, "Evaluated scene or view layer is null");
+    return nullptr;
+  }
+
+  std::unordered_map<std::string, CapturedPass> captured_passes;
+  CapturedPass captured_hdri;
+  bool has_hdri = false;
+  std::string error_msg;
+
+  Py_BEGIN_ALLOW_THREADS;
+  try {
+    const bool is_viewport = (b_v3d != nullptr && b_rv3d != nullptr);
+
+    SessionParams session_params = BlenderSync::get_session_params(
+        *b_engine, *b_userpref, *b_scene, true, 1.0f);
+    configure_session_params_for_capture(session_params, feature_samples);
+
+    SceneParams scene_params = BlenderSync::get_scene_params(
+        *b_userpref, *b_data, *b_scene, true, false);
+    scene_params.background = true;
+
+    unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
+    Scene *scene = session->scene.get();
+
+    unique_ptr<BlenderSync> sync = make_unique<BlenderSync>(
+        *b_engine, *b_data, *b_scene, scene, false, false, session->progress);
+
+    /* Sync view layer, camera/viewport, and full scene data (materials, geometry, lights, world). */
+    sync->sync_view_layer(*b_view_layer);
+    if (is_viewport) {
+      sync->sync_view(b_depsgraph, b_v3d, b_rv3d, width, height);
+    }
+    else {
+      sync->sync_camera(b_scene->r, width, height, "");
+    }
+    sync->sync_data(b_scene->r,
+                    *b_depsgraph,
+                    b_screen,
+                    b_v3d,
+                    b_rv3d,
+                    width,
+                    height,
+                    session_params.denoise_device);
+
+    scene->image_manager->device_load_builtin(session->device.get(), scene, session->progress);
+
+    /* Inject all 17 PBR AOV outputs directly into Cycles ShaderGraphs without mutating bpy.data. */
+    for (Shader *shader : scene->shaders) {
+      if (shader == scene->default_background || shader == scene->default_light ||
+          shader == scene->default_empty || shader == scene->background->get_shader())
+      {
+        continue;
+      }
+      inject_pbr_aovs_into_shader(scene, shader, shader == scene->default_surface);
+    }
+
+    /* Configure all Pass2Path passes (G-buffer + direct light + v6 traced + 17 PBR AOVs). */
+    const std::vector<PassRequest> pass_requests = build_pass2path_requests();
+    set_scene_passes(scene, pass_requests);
+
+    /* Override integrator to 0-bounce G-buffer + direct light + v6 auxiliary traces. */
+    scene->integrator->set_max_bounce(0);
+    scene->integrator->set_max_diffuse_bounce(0);
+    scene->integrator->set_max_glossy_bounce(0);
+    scene->integrator->set_max_transmission_bounce(0);
+    scene->integrator->set_max_volume_bounce(0);
+    scene->integrator->set_refraction_samples(max(refraction_samples, 1));
+    scene->integrator->set_use_adaptive_sampling(false);
+    scene->integrator->set_use_denoise(false);
+    scene->integrator->set_ao_bounces(0);
+    scene->integrator->set_ao_factor(0.0f);
+    scene->integrator->set_ao_distance(max(ao_distance, 1e-4f));
+    scene->integrator->tag_update(scene, Integrator::UPDATE_ALL);
+
+    scene->background->set_transparent(false);
+    scene->background->tag_update(scene);
+
+    BufferParams buffer_params;
+    buffer_params.width = width;
+    buffer_params.height = height;
+    buffer_params.full_x = 0;
+    buffer_params.full_y = 0;
+    buffer_params.full_width = width;
+    buffer_params.full_height = height;
+    buffer_params.layer = b_view_layer->name;
+    buffer_params.view = "";
+
+    /* Ensure camera border covers full output buffer (no passepartout cropping). */
+    scene->camera->set_full_width(width);
+    scene->camera->set_full_height(height);
+    scene->camera->set_border_left(0.0f);
+    scene->camera->set_border_right(1.0f);
+    scene->camera->set_border_bottom(0.0f);
+    scene->camera->set_border_top(1.0f);
+    scene->camera->tag_modified();
+
+    auto driver = make_unique<MemoryOutputDriver>(pass_requests);
+    MemoryOutputDriver *driver_ptr = driver.get();
+    session->set_output_driver(std::move(driver));
+
+    session->reset(session_params, buffer_params);
+    session->start();
+    session->wait();
+
+    if (session->progress.get_error()) {
+      error_msg = session->progress.get_error_message();
+    }
+    else {
+      captured_passes = std::move(driver_ptr->captured);
+    }
+
+    /* Optional equirectangular World HDRI capture inside the exact same Cycles session. */
+    if (error_msg.empty() && capture_hdri) {
+      std::vector<uint> saved_vis;
+      saved_vis.reserve(scene->objects.size());
+      for (Object *obj : scene->objects) {
+        saved_vis.push_back(obj->get_visibility());
+        obj->set_visibility(0);
+      }
+      scene->object_manager->tag_update(scene, ObjectManager::VISIBILITY_MODIFIED);
+
+      /* Panorama equirectangular camera matching Blender Euler (pi/2, 0, pi). */
+      Camera *cam = scene->camera;
+      cam->set_camera_type(CAMERA_PANORAMA);
+      cam->set_panorama_type(PANORAMA_EQUIRECTANGULAR);
+      cam->set_latitude_min(-M_PI_2_F);
+      cam->set_latitude_max(M_PI_2_F);
+      cam->set_longitude_min(-M_PI_F);
+      cam->set_longitude_max(M_PI_F);
+      cam->set_use_spherical_stereo(false);
+      cam->set_matrix(
+          make_transform(0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f));
+      array<Transform> empty_motion;
+      cam->set_motion(empty_motion);
+      cam->set_full_width(hdri_width);
+      cam->set_full_height(hdri_height);
+      cam->set_border_left(0.0f);
+      cam->set_border_right(1.0f);
+      cam->set_border_bottom(0.0f);
+      cam->set_border_top(1.0f);
+      cam->tag_modified();
+
+      const std::vector<PassRequest> hdri_requests = {{"Combined", PASS_COMBINED, 4}};
+      set_scene_passes(scene, hdri_requests);
+
+      SessionParams hdri_session_params = session_params;
+      hdri_session_params.samples = max(hdri_samples, 1);
+
+      BufferParams hdri_buf;
+      hdri_buf.width = hdri_width;
+      hdri_buf.height = hdri_height;
+      hdri_buf.full_x = 0;
+      hdri_buf.full_y = 0;
+      hdri_buf.full_width = hdri_width;
+      hdri_buf.full_height = hdri_height;
+      hdri_buf.layer = b_view_layer->name;
+      hdri_buf.view = "";
+
+      auto hdri_driver = make_unique<MemoryOutputDriver>(hdri_requests);
+      MemoryOutputDriver *hdri_driver_ptr = hdri_driver.get();
+      session->set_output_driver(std::move(hdri_driver));
+
+      session->reset(hdri_session_params, hdri_buf);
+      session->start();
+      session->wait();
+
+      if (session->progress.get_error()) {
+        error_msg = session->progress.get_error_message();
+      }
+      else {
+        auto it = hdri_driver_ptr->captured.find("Combined");
+        if (it != hdri_driver_ptr->captured.end()) {
+          const CapturedPass &rgba = it->second;
+          captured_hdri.width = rgba.width;
+          captured_hdri.height = rgba.height;
+          captured_hdri.channels = 3;
+          const size_t npix = size_t(rgba.width) * size_t(rgba.height);
+          captured_hdri.pixels.resize(npix * 3);
+          for (size_t i = 0; i < npix; ++i) {
+            captured_hdri.pixels[i * 3 + 0] = rgba.pixels[i * 4 + 0];
+            captured_hdri.pixels[i * 3 + 1] = rgba.pixels[i * 4 + 1];
+            captured_hdri.pixels[i * 3 + 2] = rgba.pixels[i * 4 + 2];
+          }
+          has_hdri = true;
+        }
+      }
+    }
+
+    session->set_output_driver(nullptr);
+  }
+  catch (const std::exception &e) {
+    error_msg = e.what();
+  }
+  Py_END_ALLOW_THREADS;
+
+  if (!error_msg.empty()) {
+    PyErr_SetString(PyExc_RuntimeError, error_msg.c_str());
+    return nullptr;
+  }
+
+  PyObject *passes_dict = PyDict_New();
+  if (passes_dict == nullptr) {
+    return nullptr;
+  }
+  for (const auto &kv : captured_passes) {
+    PyObject *val = captured_pass_to_pytuple(kv.second);
+    if (val == nullptr) {
+      Py_DECREF(passes_dict);
+      return nullptr;
+    }
+    PyDict_SetItemString(passes_dict, kv.first.c_str(), val);
+    Py_DECREF(val);
+  }
+
+  PyObject *hdri_obj = nullptr;
+  if (has_hdri) {
+    hdri_obj = captured_pass_to_pytuple(captured_hdri);
+    if (hdri_obj == nullptr) {
+      Py_DECREF(passes_dict);
+      return nullptr;
+    }
+  }
+  else {
+    Py_INCREF(Py_None);
+    hdri_obj = Py_None;
+  }
+
+  PyObject *result = PyDict_New();
+  if (result == nullptr) {
+    Py_DECREF(passes_dict);
+    Py_DECREF(hdri_obj);
+    return nullptr;
+  }
+  PyDict_SetItemString(result, "passes", passes_dict);
+  PyDict_SetItemString(result, "hdri", hdri_obj);
+  Py_DECREF(passes_dict);
+  Py_DECREF(hdri_obj);
+  return result;
+}
+
+PyObject *pass2path_capture_cycles_py(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *py_prefs = nullptr;
+  PyObject *py_data = nullptr;
+  PyObject *py_depsgraph = nullptr;
+  int width = 512;
+  int height = 512;
+  int samples = 64;
+  int use_denoising = 1;
+
+  if (!PyArg_ParseTuple(args,
+                        "OOOiiii",
+                        &py_prefs,
+                        &py_data,
+                        &py_depsgraph,
+                        &width,
+                        &height,
+                        &samples,
+                        &use_denoising))
+  {
+    return nullptr;
+  }
+
+  blender::UserDef *b_userpref = static_cast<blender::UserDef *>(pylong_as_ptr_or_null(py_prefs));
+  blender::Main *b_data = static_cast<blender::Main *>(pylong_as_ptr_or_null(py_data));
+  blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
+      pylong_as_ptr_or_null(py_depsgraph));
+
+  if (b_userpref == nullptr || b_data == nullptr || b_depsgraph == nullptr) {
+    PyErr_SetString(PyExc_ValueError, "preferences, data, and depsgraph pointers are required");
+    return nullptr;
+  }
+
+  blender::Scene *b_scene = DEG_get_evaluated_scene(b_depsgraph);
+  blender::ViewLayer *b_view_layer = DEG_get_evaluated_view_layer(b_depsgraph);
+  if (b_scene == nullptr || b_view_layer == nullptr) {
+    PyErr_SetString(PyExc_RuntimeError, "Evaluated scene or view layer is null");
+    return nullptr;
+  }
+
+  CapturedPass combined;
+  std::string error_msg;
+
+  Py_BEGIN_ALLOW_THREADS;
+  try {
+    blender::RenderEngine dummy_engine{};
+    SessionParams session_params = BlenderSync::get_session_params(
+        dummy_engine, *b_userpref, *b_scene, true, 1.0f);
+    configure_session_params_for_capture(session_params, samples);
+
+    SceneParams scene_params = BlenderSync::get_scene_params(
+        *b_userpref, *b_data, *b_scene, true, false);
+    scene_params.background = true;
+
+    unique_ptr<Session> session = make_unique<Session>(session_params, scene_params);
+    Scene *scene = session->scene.get();
+
+    unique_ptr<BlenderSync> sync = make_unique<BlenderSync>(
+        dummy_engine, *b_data, *b_scene, scene, false, false, session->progress);
+
+    sync->sync_view_layer(*b_view_layer);
+    sync->sync_camera(b_scene->r, width, height, "");
+    sync->sync_data(b_scene->r,
+                    *b_depsgraph,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    width,
+                    height,
+                    session_params.denoise_device);
+
+    scene->image_manager->device_load_builtin(session->device.get(), scene, session->progress);
+
+    const std::vector<PassRequest> requests = {{"Combined", PASS_COMBINED, 4}};
+    {
+      const vector<Pass *> old_passes = scene->passes;
+      scene->delete_nodes(set<Pass *>(old_passes.begin(), old_passes.end()));
+      Pass *pass = scene->create_node<Pass>();
+      pass->set_type(PASS_COMBINED);
+      pass->set_name(ustring("Combined"));
+      pass->set_mode(use_denoising ? PassMode::DENOISED : PassMode::NOISY);
+      scene->film->tag_modified();
+    }
+
+    scene->integrator->set_use_denoise(use_denoising != 0);
+    scene->integrator->set_use_adaptive_sampling(false);
+    scene->integrator->tag_update(scene, Integrator::UPDATE_ALL);
+
+    BufferParams buffer_params;
+    buffer_params.width = width;
+    buffer_params.height = height;
+    buffer_params.full_x = 0;
+    buffer_params.full_y = 0;
+    buffer_params.full_width = width;
+    buffer_params.full_height = height;
+    buffer_params.layer = b_view_layer->name;
+    buffer_params.view = "";
+
+    scene->camera->set_full_width(width);
+    scene->camera->set_full_height(height);
+    scene->camera->set_border_left(0.0f);
+    scene->camera->set_border_right(1.0f);
+    scene->camera->set_border_bottom(0.0f);
+    scene->camera->set_border_top(1.0f);
+    scene->camera->tag_modified();
+
+    auto driver = make_unique<MemoryOutputDriver>(requests);
+    MemoryOutputDriver *driver_ptr = driver.get();
+    session->set_output_driver(std::move(driver));
+
+    session->reset(session_params, buffer_params);
+    session->start();
+    session->wait();
+
+    if (session->progress.get_error()) {
+      error_msg = session->progress.get_error_message();
+    }
+    else {
+      auto it = driver_ptr->captured.find("Combined");
+      if (it != driver_ptr->captured.end()) {
+        combined = std::move(it->second);
+      }
+      else {
+        error_msg = "Cycles capture produced no Combined pass";
+      }
+    }
+    session->set_output_driver(nullptr);
+  }
+  catch (const std::exception &e) {
+    error_msg = e.what();
+  }
+  Py_END_ALLOW_THREADS;
+
+  if (!error_msg.empty()) {
+    PyErr_SetString(PyExc_RuntimeError, error_msg.c_str());
+    return nullptr;
+  }
+
+  return captured_pass_to_pytuple(combined);
+}
+
+CCL_NAMESPACE_END

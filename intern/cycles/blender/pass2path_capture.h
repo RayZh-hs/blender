@@ -1,0 +1,28 @@
+/* SPDX-FileCopyrightText: 2026 Pass2Path Team
+ *
+ * SPDX-License-Identifier: Apache-2.0 */
+
+#pragma once
+
+#include <Python.h>
+
+#include "util/types.h"
+
+CCL_NAMESPACE_BEGIN
+
+/* Capture all Pass2Path v6 render passes (+ 17 PBR AOVs + optional equirectangular World HDRI)
+ * directly in-process using Cycles, without spawning a separate Blender instance or writing EXRs.
+ * Returns a Python dict:
+ *   {
+ *     "passes": { name: (width, height, channels, bytes_float32), ... },
+ *     "hdri": (hdri_w, hdri_h, 3, bytes_float32) or None,
+ *   }
+ */
+PyObject *pass2path_capture_py(PyObject *self, PyObject *args);
+
+/* Render a standard Cycles Combined linear float32 RGB beauty frame directly in-process.
+ * Returns a Python tuple: (width, height, channels, bytes_float32).
+ */
+PyObject *pass2path_capture_cycles_py(PyObject *self, PyObject *args);
+
+CCL_NAMESPACE_END

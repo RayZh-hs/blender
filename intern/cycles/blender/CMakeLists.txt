@@ -25,6 +25,7 @@ set(SRC
   object.cpp
   object_cull.cpp
   output_driver.cpp
+  pass2path_capture.cpp
   particles.cpp
   pointcloud.cpp
   curves.cpp
@@ -46,6 +47,7 @@ set(SRC
   light_linking.h
   object_cull.h
   output_driver.h
+  pass2path_capture.h
   sync.h
   session.h
   util.h

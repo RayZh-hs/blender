@@ -980,8 +980,8 @@ ccl_device_inline int integrate_refraction_surface_bounce(KernelGlobals kg,
   INTEGRATOR_STATE_WRITE(state, ray, tmax) = FLT_MAX;
 #ifdef __RAY_DIFFERENTIALS__
   INTEGRATOR_STATE_WRITE(state, ray, dP) = differential_make_compact(sd->dP);
-  INTEGRATOR_STATE_WRITE(state, ray, dD) = bsdf_widen_dD(INTEGRATOR_STATE(state, ray, dD),
-                                                         avg_roughness_sq);
+  INTEGRATOR_STATE_WRITE(state, ray, dD) = bsdf_widen_dD(
+      kg, INTEGRATOR_STATE(state, ray, dD), avg_roughness_sq);
 #endif
 
   INTEGRATOR_STATE_WRITE(state, path, throughput) *= (closure_throughput / pick_pdf);
@@ -1222,8 +1222,8 @@ ccl_device_inline int integrate_reflection_surface_bounce(KernelGlobals kg,
   INTEGRATOR_STATE_WRITE(state, ray, tmax) = FLT_MAX;
 #ifdef __RAY_DIFFERENTIALS__
   INTEGRATOR_STATE_WRITE(state, ray, dP) = differential_make_compact(sd->dP);
-  INTEGRATOR_STATE_WRITE(state, ray, dD) = bsdf_widen_dD(INTEGRATOR_STATE(state, ray, dD),
-                                                         avg_roughness_sq);
+  INTEGRATOR_STATE_WRITE(state, ray, dD) = bsdf_widen_dD(
+      kg, INTEGRATOR_STATE(state, ray, dD), avg_roughness_sq);
 #endif
 
   INTEGRATOR_STATE_WRITE(state, path, throughput) *= (closure_throughput / pick_pdf);
