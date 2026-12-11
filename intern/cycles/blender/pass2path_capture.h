@@ -25,4 +25,10 @@ PyObject *pass2path_capture_py(PyObject *self, PyObject *args);
  */
 PyObject *pass2path_capture_cycles_py(PyObject *self, PyObject *args);
 
+/* Persistent Cycles viewport session for fast camera-only Pass2Path viewport updates. */
+PyObject *pass2path_vp_create_py(PyObject *self, PyObject *args);
+PyObject *pass2path_vp_recalc_py(PyObject *self, PyObject *args);
+PyObject *pass2path_vp_capture_py(PyObject *self, PyObject *args);
+PyObject *pass2path_vp_destroy_py(PyObject *self, PyObject *args);
+
 CCL_NAMESPACE_END

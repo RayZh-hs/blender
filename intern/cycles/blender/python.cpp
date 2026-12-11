@@ -934,6 +934,10 @@ static PyMethodDef methods[] = {
     /* Pass2Path in-process pass & Cycles capture */
     {"pass2path_capture", pass2path_capture_py, METH_VARARGS, ""},
     {"pass2path_capture_cycles", pass2path_capture_cycles_py, METH_VARARGS, ""},
+    {"pass2path_vp_create", pass2path_vp_create_py, METH_NOARGS, ""},
+    {"pass2path_vp_recalc", pass2path_vp_recalc_py, METH_VARARGS, ""},
+    {"pass2path_vp_capture", pass2path_vp_capture_py, METH_VARARGS, ""},
+    {"pass2path_vp_destroy", pass2path_vp_destroy_py, METH_O, ""},
 
     {nullptr, nullptr, 0, nullptr},
 };

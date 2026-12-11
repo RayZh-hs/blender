@@ -5,6 +5,7 @@
 #include "blender/pass2path_capture.h"
 
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -393,9 +394,24 @@ void attach_aov(ShaderGraph *graph, const char *name, const SocketOrValue &val, 
   feed_socket(graph, val, aov->input(is_color ? "Color" : "Value"));
 }
 
-void inject_pbr_aovs_into_shader(Scene *scene, Shader *shader, bool is_default_surface)
+bool shader_has_pbr_aovs(const Shader *shader)
 {
   if (shader == nullptr || shader->graph == nullptr) {
+    return true;
+  }
+  for (const ShaderNode *node : shader->graph->nodes) {
+    if (const auto *aov = dynamic_cast<const OutputAOVNode *>(node)) {
+      if (aov->get_name() == ustring("BaseColor")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void inject_pbr_aovs_into_shader(Scene *scene, Shader *shader, bool is_default_surface)
+{
+  if (shader == nullptr || shader->graph == nullptr || shader_has_pbr_aovs(shader)) {
     return;
   }
   ShaderGraph *graph = shader->graph.get();
@@ -1005,6 +1021,522 @@ PyObject *pass2path_capture_cycles_py(PyObject * /*self*/, PyObject *args)
   }
 
   return captured_pass_to_pytuple(combined);
+}
+
+/* ---------------------------------------------------------------------------
+ * Persistent Viewport Cycles Session (avoids teardown/rebuild on camera moves)
+ * --------------------------------------------------------------------------- */
+
+namespace {
+
+constexpr const char *kViewportCapsuleName = "pass2path.viewport_session";
+
+struct Pass2PathViewportSession {
+  std::mutex mutex;
+  blender::RenderEngine dummy_engine{};
+  unique_ptr<Session> session;
+  unique_ptr<BlenderSync> sync;
+  SessionParams base_session_params;
+  SceneParams base_scene_params;
+  std::vector<PassRequest> pass_requests = build_pass2path_requests();
+
+  const blender::UserDef *bound_userpref = nullptr;
+  const blender::Main *bound_data = nullptr;
+  const blender::Scene *bound_scene = nullptr;
+
+  bool initialized = false;
+  bool needs_sync = true;
+  bool passes_configured = false;
+  int last_refraction_samples = -1;
+  float last_ao_distance = -1.0f;
+
+  void reset_session()
+  {
+    if (session) {
+      session->set_output_driver(nullptr);
+    }
+    sync.reset();
+    session.reset();
+    bound_userpref = nullptr;
+    bound_data = nullptr;
+    bound_scene = nullptr;
+    initialized = false;
+    needs_sync = true;
+    passes_configured = false;
+    last_refraction_samples = -1;
+    last_ao_distance = -1.0f;
+  }
+
+  ~Pass2PathViewportSession()
+  {
+    reset_session();
+  }
+};
+
+void pass2path_vp_capsule_destructor(PyObject *capsule)
+{
+  auto *vp = static_cast<Pass2PathViewportSession *>(
+      PyCapsule_GetPointer(capsule, kViewportCapsuleName));
+  delete vp;
+}
+
+Pass2PathViewportSession *get_vp_session(PyObject *capsule)
+{
+  auto *vp = static_cast<Pass2PathViewportSession *>(
+      PyCapsule_GetPointer(capsule, kViewportCapsuleName));
+  return vp;
+}
+
+void apply_pass2path_integrator_settings(Scene *scene,
+                                         int refraction_samples,
+                                         float ao_distance,
+                                         bool force_tag,
+                                         int &last_refraction_samples,
+                                         float &last_ao_distance)
+{
+  const int refr_spp = max(refraction_samples, 1);
+  const float ao_dist = max(ao_distance, 1e-4f);
+  if (!force_tag && last_refraction_samples == refr_spp && fabsf(last_ao_distance - ao_dist) < 1e-6f)
+  {
+    return;
+  }
+  scene->integrator->set_max_bounce(0);
+  scene->integrator->set_max_diffuse_bounce(0);
+  scene->integrator->set_max_glossy_bounce(0);
+  scene->integrator->set_max_transmission_bounce(0);
+  scene->integrator->set_max_volume_bounce(0);
+  scene->integrator->set_transparent_max_bounce(0);
+  scene->integrator->set_refraction_samples(refr_spp);
+  scene->integrator->set_use_adaptive_sampling(false);
+  scene->integrator->set_use_denoise(false);
+  scene->integrator->set_ao_bounces(0);
+  scene->integrator->set_ao_factor(0.0f);
+  scene->integrator->set_ao_distance(ao_dist);
+  scene->integrator->tag_update(scene, Integrator::UPDATE_ALL);
+
+  scene->background->set_transparent(false);
+  scene->background->tag_update(scene);
+
+  last_refraction_samples = refr_spp;
+  last_ao_distance = ao_dist;
+}
+
+PyObject *build_capture_result_dict(
+    const std::unordered_map<std::string, CapturedPass> &captured_passes,
+    const CapturedPass &captured_hdri,
+    bool has_hdri)
+{
+  PyObject *passes_dict = PyDict_New();
+  if (passes_dict == nullptr) {
+    return nullptr;
+  }
+  for (const auto &kv : captured_passes) {
+    PyObject *val = captured_pass_to_pytuple(kv.second);
+    if (val == nullptr) {
+      Py_DECREF(passes_dict);
+      return nullptr;
+    }
+    PyDict_SetItemString(passes_dict, kv.first.c_str(), val);
+    Py_DECREF(val);
+  }
+
+  PyObject *hdri_obj = nullptr;
+  if (has_hdri) {
+    hdri_obj = captured_pass_to_pytuple(captured_hdri);
+    if (hdri_obj == nullptr) {
+      Py_DECREF(passes_dict);
+      return nullptr;
+    }
+  }
+  else {
+    Py_INCREF(Py_None);
+    hdri_obj = Py_None;
+  }
+
+  PyObject *result = PyDict_New();
+  if (result == nullptr) {
+    Py_DECREF(passes_dict);
+    Py_DECREF(hdri_obj);
+    return nullptr;
+  }
+  PyDict_SetItemString(result, "passes", passes_dict);
+  PyDict_SetItemString(result, "hdri", hdri_obj);
+  Py_DECREF(passes_dict);
+  Py_DECREF(hdri_obj);
+  return result;
+}
+
+}  // namespace
+
+PyObject *pass2path_vp_create_py(PyObject * /*self*/, PyObject * /*args*/)
+{
+  auto *vp = new Pass2PathViewportSession();
+  PyObject *capsule = PyCapsule_New(vp, kViewportCapsuleName, pass2path_vp_capsule_destructor);
+  if (capsule == nullptr) {
+    delete vp;
+    return nullptr;
+  }
+  return capsule;
+}
+
+PyObject *pass2path_vp_destroy_py(PyObject * /*self*/, PyObject *capsule)
+{
+  Pass2PathViewportSession *vp = get_vp_session(capsule);
+  if (vp == nullptr) {
+    return nullptr;
+  }
+  Py_BEGIN_ALLOW_THREADS;
+  std::lock_guard<std::mutex> lock(vp->mutex);
+  vp->reset_session();
+  Py_END_ALLOW_THREADS;
+  Py_RETURN_NONE;
+}
+
+PyObject *pass2path_vp_recalc_py(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *capsule = nullptr;
+  PyObject *py_depsgraph = nullptr;
+  PyObject *py_screen = nullptr;
+  PyObject *py_v3d = nullptr;
+  PyObject *py_rv3d = nullptr;
+
+  if (!PyArg_ParseTuple(
+          args, "OOOOO", &capsule, &py_depsgraph, &py_screen, &py_v3d, &py_rv3d))
+  {
+    return nullptr;
+  }
+
+  Pass2PathViewportSession *vp = get_vp_session(capsule);
+  if (vp == nullptr) {
+    return nullptr;
+  }
+
+  blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
+      pylong_as_ptr_or_null(py_depsgraph));
+  blender::bScreen *b_screen = static_cast<blender::bScreen *>(pylong_as_ptr_or_null(py_screen));
+  blender::View3D *b_v3d = static_cast<blender::View3D *>(pylong_as_ptr_or_null(py_v3d));
+  blender::RegionView3D *b_rv3d = static_cast<blender::RegionView3D *>(
+      pylong_as_ptr_or_null(py_rv3d));
+
+  std::lock_guard<std::mutex> lock(vp->mutex);
+  vp->needs_sync = true;
+  if (vp->initialized && vp->sync && b_depsgraph != nullptr) {
+    blender::Scene *b_scene = DEG_get_evaluated_scene(b_depsgraph);
+    if (b_scene == vp->bound_scene) {
+      vp->sync->sync_recalc(*b_depsgraph, b_screen, b_v3d, b_rv3d);
+    }
+  }
+  Py_RETURN_NONE;
+}
+
+PyObject *pass2path_vp_capture_py(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *capsule = nullptr;
+  PyObject *py_prefs = nullptr;
+  PyObject *py_data = nullptr;
+  PyObject *py_depsgraph = nullptr;
+  PyObject *py_screen = nullptr;
+  PyObject *py_v3d = nullptr;
+  PyObject *py_rv3d = nullptr;
+  int width = 512;
+  int height = 512;
+  int feature_samples = 4;
+  int refraction_samples = 2;
+  int hdri_width = 1024;
+  int hdri_height = 512;
+  int hdri_samples = 4;
+  int capture_hdri = 0;
+  float ao_distance = 1.0f;
+
+  if (!PyArg_ParseTuple(args,
+                        "OOOOOOOiiiiiiiif",
+                        &capsule,
+                        &py_prefs,
+                        &py_data,
+                        &py_depsgraph,
+                        &py_screen,
+                        &py_v3d,
+                        &py_rv3d,
+                        &width,
+                        &height,
+                        &feature_samples,
+                        &refraction_samples,
+                        &hdri_width,
+                        &hdri_height,
+                        &hdri_samples,
+                        &capture_hdri,
+                        &ao_distance))
+  {
+    return nullptr;
+  }
+
+  Pass2PathViewportSession *vp = get_vp_session(capsule);
+  if (vp == nullptr) {
+    return nullptr;
+  }
+  if (width < 1 || height < 1) {
+    PyErr_SetString(PyExc_ValueError, "width and height must be positive");
+    return nullptr;
+  }
+
+  blender::UserDef *b_userpref = static_cast<blender::UserDef *>(pylong_as_ptr_or_null(py_prefs));
+  blender::Main *b_data = static_cast<blender::Main *>(pylong_as_ptr_or_null(py_data));
+  blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
+      pylong_as_ptr_or_null(py_depsgraph));
+  blender::bScreen *b_screen = static_cast<blender::bScreen *>(pylong_as_ptr_or_null(py_screen));
+  blender::View3D *b_v3d = static_cast<blender::View3D *>(pylong_as_ptr_or_null(py_v3d));
+  blender::RegionView3D *b_rv3d = static_cast<blender::RegionView3D *>(
+      pylong_as_ptr_or_null(py_rv3d));
+
+  if (b_userpref == nullptr || b_data == nullptr || b_depsgraph == nullptr) {
+    PyErr_SetString(PyExc_ValueError, "preferences, data, and depsgraph pointers are required");
+    return nullptr;
+  }
+
+  blender::Scene *b_scene = DEG_get_evaluated_scene(b_depsgraph);
+  blender::ViewLayer *b_view_layer = DEG_get_evaluated_view_layer(b_depsgraph);
+  if (b_scene == nullptr || b_view_layer == nullptr) {
+    PyErr_SetString(PyExc_RuntimeError, "Evaluated scene or view layer is null");
+    return nullptr;
+  }
+
+  std::unordered_map<std::string, CapturedPass> captured_passes;
+  CapturedPass captured_hdri;
+  bool has_hdri = false;
+  std::string error_msg;
+
+  Py_BEGIN_ALLOW_THREADS;
+  std::lock_guard<std::mutex> lock(vp->mutex);
+  try {
+    const bool is_viewport = (b_v3d != nullptr && b_rv3d != nullptr);
+
+    SessionParams session_params = BlenderSync::get_session_params(
+        vp->dummy_engine, *b_userpref, *b_scene, true, 1.0f);
+    configure_session_params_for_capture(session_params, feature_samples);
+
+    /* Use dynamic BVH (background=false in get_scene_params) so object/transform edits refit
+     * quickly without full static BVH rebuilds. */
+    SceneParams scene_params = BlenderSync::get_scene_params(
+        *b_userpref, *b_data, *b_scene, false, false);
+    scene_params.background = false;
+
+    const bool ptrs_changed = (vp->bound_userpref != b_userpref || vp->bound_data != b_data ||
+                               vp->bound_scene != b_scene);
+    const bool params_changed =
+        (!vp->initialized || vp->session == nullptr || vp->sync == nullptr || ptrs_changed ||
+         vp->base_scene_params.modified(scene_params) ||
+         vp->base_session_params.device != session_params.device);
+
+    if (params_changed) {
+      vp->reset_session();
+      vp->base_session_params = session_params;
+      vp->base_scene_params = scene_params;
+      vp->session = make_unique<Session>(session_params, scene_params);
+      vp->sync = make_unique<BlenderSync>(
+          vp->dummy_engine, *b_data, *b_scene, vp->session->scene.get(), false, false,
+          vp->session->progress);
+      vp->bound_userpref = b_userpref;
+      vp->bound_data = b_data;
+      vp->bound_scene = b_scene;
+      vp->initialized = true;
+      vp->needs_sync = true;
+      vp->passes_configured = false;
+    }
+
+    Session *session = vp->session.get();
+    Scene *scene = session->scene.get();
+    BlenderSync *sync = vp->sync.get();
+
+    if (vp->needs_sync) {
+      sync->reset(*b_data, *b_scene);
+      sync->sync_view_layer(*b_view_layer);
+      sync->tag_update();
+      sync->sync_data(b_scene->r,
+                      *b_depsgraph,
+                      b_screen,
+                      b_v3d,
+                      b_rv3d,
+                      width,
+                      height,
+                      session_params.denoise_device);
+      scene->image_manager->device_load_builtin(session->device.get(), scene, session->progress);
+
+      /* Inject 17 PBR AOVs into any new or modified surface shader without duplicating nodes. */
+      for (Shader *shader : scene->shaders) {
+        if (shader == scene->default_background || shader == scene->default_light ||
+            shader == scene->default_empty || shader == scene->background->get_shader())
+        {
+          continue;
+        }
+        inject_pbr_aovs_into_shader(scene, shader, shader == scene->default_surface);
+      }
+
+      if (!vp->passes_configured) {
+        set_scene_passes(scene, vp->pass_requests);
+        vp->passes_configured = true;
+      }
+
+      apply_pass2path_integrator_settings(
+          scene, refraction_samples, ao_distance, true, vp->last_refraction_samples,
+          vp->last_ao_distance);
+      vp->needs_sync = false;
+    }
+    else {
+      /* Fast camera-only path: update integrator only if sampling/AO params changed. */
+      apply_pass2path_integrator_settings(
+          scene, refraction_samples, ao_distance, false, vp->last_refraction_samples,
+          vp->last_ao_distance);
+    }
+
+    /* Always update camera / viewport projection (sub-millisecond). */
+    if (is_viewport) {
+      sync->sync_view(b_depsgraph, b_v3d, b_rv3d, width, height);
+    }
+    else {
+      sync->sync_camera(b_scene->r, width, height, "");
+    }
+    scene->camera->set_full_width(width);
+    scene->camera->set_full_height(height);
+    scene->camera->set_border_left(0.0f);
+    scene->camera->set_border_right(1.0f);
+    scene->camera->set_border_bottom(0.0f);
+    scene->camera->set_border_top(1.0f);
+    scene->camera->tag_modified();
+
+    BufferParams buffer_params;
+    buffer_params.width = width;
+    buffer_params.height = height;
+    buffer_params.full_x = 0;
+    buffer_params.full_y = 0;
+    buffer_params.full_width = width;
+    buffer_params.full_height = height;
+    buffer_params.layer = b_view_layer->name;
+    buffer_params.view = "";
+
+    auto driver = make_unique<MemoryOutputDriver>(vp->pass_requests);
+    MemoryOutputDriver *driver_ptr = driver.get();
+    session->set_output_driver(std::move(driver));
+
+    session->progress.reset();
+    session->reset(session_params, buffer_params);
+    session->start();
+    session->wait();
+
+    if (session->progress.get_error()) {
+      error_msg = session->progress.get_error_message();
+    }
+    else {
+      captured_passes = std::move(driver_ptr->captured);
+    }
+
+    /* Optional equirectangular World HDRI capture (only when World changed), then restore state! */
+    if (error_msg.empty() && capture_hdri) {
+      std::vector<uint> saved_vis;
+      saved_vis.reserve(scene->objects.size());
+      for (Object *obj : scene->objects) {
+        saved_vis.push_back(obj->get_visibility());
+        obj->set_visibility(0);
+      }
+      scene->object_manager->tag_update(scene, ObjectManager::VISIBILITY_MODIFIED);
+
+      Camera *cam = scene->camera;
+      cam->set_camera_type(CAMERA_PANORAMA);
+      cam->set_panorama_type(PANORAMA_EQUIRECTANGULAR);
+      cam->set_latitude_min(-M_PI_2_F);
+      cam->set_latitude_max(M_PI_2_F);
+      cam->set_longitude_min(-M_PI_F);
+      cam->set_longitude_max(M_PI_F);
+      cam->set_use_spherical_stereo(false);
+      cam->set_aperturesize(0.0f);
+      cam->set_viewplane_left(0.0f);
+      cam->set_viewplane_right(1.0f);
+      cam->set_viewplane_bottom(0.0f);
+      cam->set_viewplane_top(1.0f);
+      cam->set_border_left(0.0f);
+      cam->set_border_right(1.0f);
+      cam->set_border_bottom(0.0f);
+      cam->set_border_top(1.0f);
+      cam->set_viewport_camera_border_left(0.0f);
+      cam->set_viewport_camera_border_right(1.0f);
+      cam->set_viewport_camera_border_bottom(0.0f);
+      cam->set_viewport_camera_border_top(1.0f);
+      cam->set_matrix(
+          make_transform(0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f));
+      array<Transform> empty_motion;
+      cam->set_motion(empty_motion);
+      cam->set_full_width(hdri_width);
+      cam->set_full_height(hdri_height);
+      cam->tag_modified();
+
+      const std::vector<PassRequest> hdri_requests = {{"Combined", PASS_COMBINED, 4}};
+      set_scene_passes(scene, hdri_requests);
+
+      SessionParams hdri_session_params = session_params;
+      hdri_session_params.samples = max(hdri_samples, 1);
+
+      BufferParams hdri_buf;
+      hdri_buf.width = hdri_width;
+      hdri_buf.height = hdri_height;
+      hdri_buf.full_x = 0;
+      hdri_buf.full_y = 0;
+      hdri_buf.full_width = hdri_width;
+      hdri_buf.full_height = hdri_height;
+      hdri_buf.layer = b_view_layer->name;
+      hdri_buf.view = "";
+
+      auto hdri_driver = make_unique<MemoryOutputDriver>(hdri_requests);
+      MemoryOutputDriver *hdri_driver_ptr = hdri_driver.get();
+      session->set_output_driver(std::move(hdri_driver));
+
+      session->progress.reset();
+      session->reset(hdri_session_params, hdri_buf);
+      session->start();
+      session->wait();
+
+      if (session->progress.get_error()) {
+        error_msg = session->progress.get_error_message();
+      }
+      else {
+        auto it = hdri_driver_ptr->captured.find("Combined");
+        if (it != hdri_driver_ptr->captured.end()) {
+          const CapturedPass &rgba = it->second;
+          captured_hdri.width = rgba.width;
+          captured_hdri.height = rgba.height;
+          captured_hdri.channels = 3;
+          const size_t npix = size_t(rgba.width) * size_t(rgba.height);
+          captured_hdri.pixels.resize(npix * 3);
+          for (size_t i = 0; i < npix; ++i) {
+            captured_hdri.pixels[i * 3 + 0] = rgba.pixels[i * 4 + 0];
+            captured_hdri.pixels[i * 3 + 1] = rgba.pixels[i * 4 + 1];
+            captured_hdri.pixels[i * 3 + 2] = rgba.pixels[i * 4 + 2];
+          }
+          has_hdri = true;
+        }
+      }
+
+      /* Restore scene objects & Pass2Path passes so the next camera-only frame is ready. */
+      for (size_t i = 0; i < scene->objects.size() && i < saved_vis.size(); ++i) {
+        scene->objects[i]->set_visibility(saved_vis[i]);
+      }
+      scene->object_manager->tag_update(scene, ObjectManager::VISIBILITY_MODIFIED);
+      set_scene_passes(scene, vp->pass_requests);
+      vp->passes_configured = true;
+    }
+
+    session->set_output_driver(nullptr);
+  }
+  catch (const std::exception &e) {
+    error_msg = e.what();
+    vp->reset_session();
+  }
+  Py_END_ALLOW_THREADS;
+
+  if (!error_msg.empty()) {
+    PyErr_SetString(PyExc_RuntimeError, error_msg.c_str());
+    return nullptr;
+  }
+
+  return build_capture_result_dict(captured_passes, captured_hdri, has_hdri);
 }
 
 CCL_NAMESPACE_END
