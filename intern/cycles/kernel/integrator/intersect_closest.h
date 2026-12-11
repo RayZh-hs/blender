@@ -31,7 +31,7 @@ ccl_device_forceinline bool integrator_intersect_terminate(KernelGlobals kg,
                                                            const int shader_flags)
 {
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
-  if (path_flag & PATH_RAY_REFRACTION_PASS) {
+  if (path_flag & PATH_RAY_AUX_PASS) {
     return false;
   }
 
@@ -265,7 +265,7 @@ ccl_device_forceinline void integrator_intersect_next_kernel(
         const uint object_flags = intersection_get_object_flags(kg, isect);
         const bool use_caustics = kernel_data.integrator.use_caustics &&
                                   (object_flags & SD_OBJECT_CAUSTICS_RECEIVER) &&
-                                  !(path_flag & PATH_RAY_REFRACTION_PASS);
+                                  !(path_flag & PATH_RAY_AUX_PASS);
         const bool use_raytrace_kernel = (flags & SD_HAS_RAYTRACE);
         if (use_caustics) {
           integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE);
@@ -291,7 +291,7 @@ ccl_device_forceinline void integrator_intersect_next_kernel(
   }
   else {
     /* Nothing hit, continue with background kernel. */
-    if (!(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) &&
+    if (!(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_AUX_PASS) &&
         integrator_intersect_skip_lights(kg, state))
     {
       integrator_path_terminate(kg, state, render_buffer, current_kernel);
@@ -327,7 +327,7 @@ ccl_device_forceinline void integrator_intersect_next_kernel_after_volume(
     const uint object_flags = intersection_get_object_flags(kg, isect);
     const bool use_caustics = kernel_data.integrator.use_caustics &&
                               (object_flags & SD_OBJECT_CAUSTICS_RECEIVER) &&
-                              !(path_flag & PATH_RAY_REFRACTION_PASS);
+                              !(path_flag & PATH_RAY_AUX_PASS);
     const bool use_raytrace_kernel = (shader_flags & SD_HAS_RAYTRACE);
 
     if (use_caustics) {
@@ -349,7 +349,7 @@ ccl_device_forceinline void integrator_intersect_next_kernel_after_volume(
     return;
   }
   /* Nothing hit, continue with background kernel. */
-  if (!(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) &&
+  if (!(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_AUX_PASS) &&
       integrator_intersect_skip_lights(kg, state))
   {
     integrator_path_terminate(kg, state, render_buffer, current_kernel);
@@ -376,7 +376,7 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
 
   /* Trick to use short AO rays to approximate indirect light at the end of the path. */
-  if (!(path_flag & PATH_RAY_REFRACTION_PASS) && path_state_ao_bounce(kg, state)) {
+  if (!(path_flag & PATH_RAY_AUX_PASS) && path_state_ao_bounce(kg, state)) {
     ray.tmax = kernel_data.integrator.ao_bounces_distance;
 
     if (last_isect_object != OBJECT_NONE) {
@@ -407,7 +407,7 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
 
 #ifdef __MNEE__
   /* Path culling logic for MNEE (removes fireflies at the cost of bias) */
-  if (kernel_data.integrator.use_caustics && !(path_flag & PATH_RAY_REFRACTION_PASS)) {
+  if (kernel_data.integrator.use_caustics && !(path_flag & PATH_RAY_AUX_PASS)) {
     /* The following firefly removal mechanism works by culling light connections when
      * a ray comes from a caustic caster directly after bouncing off a different caustic
      * receiver */
@@ -432,7 +432,7 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
 #endif /* __MNEE__ */
 
   /* Light intersection for MIS. */
-  if (!(path_flag & PATH_RAY_REFRACTION_PASS) && kernel_data.integrator.use_light_mis &&
+  if (!(path_flag & PATH_RAY_AUX_PASS) && kernel_data.integrator.use_light_mis &&
       !integrator_intersect_skip_lights(kg, state))
   {
     /* NOTE: if we make lights visible to camera rays, we'll need to initialize

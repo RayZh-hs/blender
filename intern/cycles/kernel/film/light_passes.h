@@ -515,6 +515,24 @@ ccl_device_inline void film_write_direct_light(KernelGlobals kg,
     return;
   }
 
+  /* Auxiliary refraction/reflection direct light passes (never pollute Combined or primary passes). */
+  if (path_flag & PATH_RAY_REFRACTION_PASS) {
+#ifdef __PASSES__
+    if (kernel_data.film.pass_refraction_direct != PASS_UNUSED) {
+      film_write_pass_spectrum(buffer + kernel_data.film.pass_refraction_direct, contribution);
+    }
+#endif
+    return;
+  }
+  if (path_flag & PATH_RAY_REFLECTION_PASS) {
+#ifdef __PASSES__
+    if (kernel_data.film.pass_reflection_direct != PASS_UNUSED) {
+      film_write_pass_spectrum(buffer + kernel_data.film.pass_reflection_direct, contribution);
+    }
+#endif
+    return;
+  }
+
   /* Direct light shadow. */
   film_write_combined_pass(kg, path_visibility, path_flag, sample, contribution, buffer);
 

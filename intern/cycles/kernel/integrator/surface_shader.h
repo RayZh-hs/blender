@@ -1278,7 +1278,7 @@ ccl_device void surface_shader_eval(KernelGlobals kg,
   sd->num_closure = 0;
   sd->num_closure_left = max_closures;
   sd->closure_transparent_extinction = zero_spectrum();
-  if (path_flag & PATH_RAY_REFRACTION_PASS) {
+  if (path_flag & PATH_RAY_AUX_PASS) {
     sd->closure_pbr_albedo = zero_spectrum();
     sd->closure_pbr_roughness = 0.0f;
     sd->closure_pbr_metallic = 0.0f;

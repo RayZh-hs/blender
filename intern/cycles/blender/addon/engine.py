@@ -229,9 +229,20 @@ def list_render_passes(scene, srl):
     if crl.use_pass_refraction_roughness:  yield (n_("Refraction Roughness"),  "X",    'VALUE')
     if crl.use_pass_refraction_metallic:   yield (n_("Refraction Metallic"),   "X",    'VALUE')
     if crl.use_pass_refraction_emission:   yield (n_("Refraction Emission"),   "RGB",  'COLOR')
+    if crl.use_pass_refraction_direct:     yield (n_("Refraction Direct"),     "RGB",  'COLOR')
+    if crl.use_pass_refraction_position:   yield (n_("Refraction Position"),   "XYZ",  'VECTOR')
     if crl.use_pass_refraction_throughput: yield (n_("Refraction Throughput"), "RGB",  'COLOR')
     if crl.use_pass_refraction_direction:  yield (n_("Refraction Direction"),  "XYZ",  'VECTOR')
     if crl.use_pass_refraction_mask:       yield (n_("Refraction Mask"),       "X",    'VALUE')
+    # 1-bounce Reflection passes (Pass2Path v6).
+    if crl.use_pass_reflection_albedo:     yield (n_("Reflection Albedo"),     "RGB",  'COLOR')
+    if crl.use_pass_reflection_normal:     yield (n_("Reflection Normal"),     "XYZ",  'VECTOR')
+    if crl.use_pass_reflection_depth:      yield (n_("Reflection Depth"),      "Z",    'VALUE')
+    if crl.use_pass_reflection_emission:   yield (n_("Reflection Emission"),   "RGB",  'COLOR')
+    if crl.use_pass_reflection_direct:     yield (n_("Reflection Direct"),     "RGB",  'COLOR')
+    if crl.use_pass_reflection_throughput: yield (n_("Reflection Throughput"), "RGB",  'COLOR')
+    if crl.use_pass_reflection_direction:  yield (n_("Reflection Direction"),  "XYZ",  'VECTOR')
+    if crl.use_pass_reflection_mask:       yield (n_("Reflection Mask"),       "X",    'VALUE')
     # autopep8: on
 
     # Debug passes.

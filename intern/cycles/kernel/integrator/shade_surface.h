@@ -419,7 +419,9 @@ ccl_device
   else
 #endif /* __MNEE__ */
   {
-    const float mis_weight = light_sample_mis_weight_nee(kg, ls.pdf, bsdf_pdf);
+    const float mis_weight = (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_AUX_PASS) ?
+                                 1.0f :
+                                 light_sample_mis_weight_nee(kg, ls.pdf, bsdf_pdf);
     bsdf_eval_mul(&bsdf_eval, light_shader_eval * ls.eval_fac / ls.pdf * mis_weight);
 
     /* Path termination for constant light shader. */
@@ -1044,9 +1046,18 @@ ccl_device int integrate_refraction_surface(KernelGlobals kg,
   }
 
   if (!surface_shader_has_refraction_or_transparency(sd)) {
-    /* Hit an opaque hidden surface: write all 9 refraction passes and terminate. */
+    /* Hit an opaque hidden surface: write refraction passes, trace shadowed direct light, terminate. */
     if (bounce > 0) {
       film_write_refraction_passes_surface(kg, state, sd, render_buffer);
+#ifdef __PASSES__
+      if (kernel_data.film.pass_refraction_direct != PASS_UNUSED) {
+        RNGState rng_state;
+        path_state_rng_load(state, &rng_state);
+        INTEGRATOR_STATE_WRITE(state, path, throughput) = one_spectrum();
+        INTEGRATOR_STATE_WRITE(state, path, bounce) = 0;
+        integrate_surface_direct_light<node_feature_mask>(kg, state, sd, &rng_state);
+      }
+#endif
     }
     return LABEL_NONE;
   }
@@ -1058,6 +1069,224 @@ ccl_device int integrate_refraction_surface(KernelGlobals kg,
   }
 #endif
   return continue_label;
+}
+
+/* Split auxiliary path(s) at primary reflective/metallic/glass surface for 1-bounce reflection passes. */
+ccl_device_inline void integrator_split_reflection_pass(KernelGlobals kg,
+                                                        IntegratorState state,
+                                                        const ccl_private ShaderData *sd)
+{
+  const int R = kernel_data.integrator.refraction_samples;
+  const int S = kernel_data.integrator.aa_samples;
+  const int sample = INTEGRATOR_STATE(state, path, sample);
+  if (sample >= R) {
+    return;
+  }
+
+  const int shader_id = sd->shader & SHADER_MASK;
+  const int shader_flags = kernel_data_fetch(shaders, shader_id).flags;
+  const DeviceKernel next_kernel = (shader_flags & SD_HAS_RAYTRACE) ?
+                                       DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE :
+                                       DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE;
+  const float initial_depth = camera_distance(kg, sd->P);
+  const uint32_t split_flag =
+      (INTEGRATOR_STATE(state, path, flag) | PATH_RAY_REFLECTION_PASS |
+       PATH_RAY_REFLECTION_SPLIT_DONE) &
+      ~(PATH_RAY_TERMINATE | PATH_RAY_DENOISING_FEATURES | PATH_RAY_VOLUME_PRIMARY_TRANSMIT |
+        PATH_RAY_SHADOW_CATCHER_BACKGROUND | PATH_RAY_SUBSURFACE);
+
+#if defined(__KERNEL_GPU__)
+  const int r_step = (S > 0 && S < R) ? S : R;
+  for (int r = sample; r < R; r += r_step) {
+    IntegratorState to_state = integrator_state_reflection_split(kg, state);
+    INTEGRATOR_STATE_WRITE(to_state, path, sample) = r;
+    INTEGRATOR_STATE_WRITE(to_state, path, bounce) = 0;
+    INTEGRATOR_STATE_WRITE(to_state, path, transmission_bounce) = 0;
+    INTEGRATOR_STATE_WRITE(to_state, path, transparent_bounce) = 0;
+    INTEGRATOR_STATE_WRITE(to_state, path, refraction_depth) = initial_depth;
+    INTEGRATOR_STATE_WRITE(to_state, path, flag) = split_flag;
+#  ifdef __PATH_GUIDING__
+    INTEGRATOR_STATE_WRITE(to_state, guiding, path_segment) = nullptr;
+#  endif
+#  ifdef __MNEE__
+    INTEGRATOR_STATE_WRITE(to_state, path, mnee) = 0;
+#  endif
+    integrator_path_init_sorted(kg, to_state, next_kernel, shader_id);
+  }
+#else
+  (void)S;
+  IntegratorState to_state = integrator_state_reflection_split(kg, state);
+  INTEGRATOR_STATE_WRITE(to_state, path, bounce) = 0;
+  INTEGRATOR_STATE_WRITE(to_state, path, transmission_bounce) = 0;
+  INTEGRATOR_STATE_WRITE(to_state, path, transparent_bounce) = 0;
+  INTEGRATOR_STATE_WRITE(to_state, path, refraction_depth) = initial_depth;
+  INTEGRATOR_STATE_WRITE(to_state, path, flag) = split_flag;
+#  ifdef __PATH_GUIDING__
+  INTEGRATOR_STATE_WRITE(to_state, guiding, path_segment) = nullptr;
+#  endif
+#  ifdef __MNEE__
+  INTEGRATOR_STATE_WRITE(to_state, path, mnee) = 0;
+#  endif
+  integrator_path_init_sorted(kg, to_state, next_kernel, shader_id);
+#endif
+}
+
+ccl_device_inline int integrate_reflection_surface_bounce(KernelGlobals kg,
+                                                          IntegratorState state,
+                                                          ccl_private ShaderData *sd)
+{
+  RNGState rng_state;
+  path_state_rng_load(state, &rng_state);
+  const float3 rand_bsdf = path_state_rng_3D(kg, &rng_state, PRNG_SURFACE_BSDF);
+
+  float sum_pick_weight = 0.0f;
+  for (int i = 0; i < sd->num_closure; i++) {
+    sum_pick_weight += reflection_closure_pick_weight(kg, sd, &sd->closure[i]);
+  }
+  if (sum_pick_weight <= 0.0f) {
+    return LABEL_NONE;
+  }
+
+  float r_pick = rand_bsdf.z * sum_pick_weight;
+  const ccl_private ShaderClosure *picked_sc = nullptr;
+  float picked_weight = 0.0f;
+  for (int i = 0; i < sd->num_closure; i++) {
+    const ccl_private ShaderClosure *sc = &sd->closure[i];
+    const float w = reflection_closure_pick_weight(kg, sd, sc);
+    if (w <= 0.0f) {
+      continue;
+    }
+    picked_sc = sc;
+    picked_weight = w;
+    if (r_pick <= w) {
+      break;
+    }
+    r_pick -= w;
+  }
+  if (picked_sc == nullptr || picked_weight <= 0.0f) {
+    return LABEL_NONE;
+  }
+
+  const float pick_pdf = picked_weight / sum_pick_weight;
+  Spectrum closure_throughput = zero_spectrum();
+  float3 wo = zero_float3();
+  float avg_roughness_sq = 0.0f;
+  int label = LABEL_NONE;
+
+  if (picked_sc->type == CLOSURE_BSDF_MICROFACET_GGX_ID ||
+      picked_sc->type == CLOSURE_BSDF_MICROFACET_GGX_GLASS_ID)
+  {
+    label = reflection_microfacet_sample<MicrofacetType::GGX>(
+        kg,
+        sd,
+        (const ccl_private MicrofacetBsdf *)picked_sc,
+        make_float2(rand_bsdf.x, rand_bsdf.y),
+        &closure_throughput,
+        &wo,
+        &avg_roughness_sq);
+  }
+  else if (picked_sc->type == CLOSURE_BSDF_MICROFACET_BECKMANN_ID ||
+           picked_sc->type == CLOSURE_BSDF_MICROFACET_BECKMANN_GLASS_ID)
+  {
+    label = reflection_microfacet_sample<MicrofacetType::BECKMANN>(
+        kg,
+        sd,
+        (const ccl_private MicrofacetBsdf *)picked_sc,
+        make_float2(rand_bsdf.x, rand_bsdf.y),
+        &closure_throughput,
+        &wo,
+        &avg_roughness_sq);
+  }
+  else {
+    Spectrum eval = zero_spectrum();
+    float pdf = 0.0f;
+    float2 sampled_roughness = zero_float2();
+    float eta = 1.0f;
+    label = bsdf_sample(
+        kg, sd, picked_sc, rand_bsdf, &eval, &wo, &pdf, &sampled_roughness, &eta);
+    if (pdf <= 0.0f || !(label & LABEL_REFLECT)) {
+      return LABEL_NONE;
+    }
+    closure_throughput = picked_sc->weight * (eval / pdf);
+    avg_roughness_sq = sampled_roughness.x * sampled_roughness.y;
+  }
+
+  if (label == LABEL_NONE || is_zero(closure_throughput)) {
+    return LABEL_NONE;
+  }
+
+  const float3 D = normalize(wo);
+  INTEGRATOR_STATE_WRITE(state, ray, P) = integrate_surface_ray_offset(kg, sd, sd->P, D);
+  INTEGRATOR_STATE_WRITE(state, ray, D) = D;
+  INTEGRATOR_STATE_WRITE(state, ray, tmin) = 0.0f;
+  INTEGRATOR_STATE_WRITE(state, ray, tmax) = FLT_MAX;
+#ifdef __RAY_DIFFERENTIALS__
+  INTEGRATOR_STATE_WRITE(state, ray, dP) = differential_make_compact(sd->dP);
+  INTEGRATOR_STATE_WRITE(state, ray, dD) = bsdf_widen_dD(INTEGRATOR_STATE(state, ray, dD),
+                                                         avg_roughness_sq);
+#endif
+
+  INTEGRATOR_STATE_WRITE(state, path, throughput) *= (closure_throughput / pick_pdf);
+  INTEGRATOR_STATE_WRITE(state, path, bounce) = 1;
+  INTEGRATOR_STATE_WRITE(state, path, visibility) = PATH_RAY_VISIBILITY_GLOSSY;
+  INTEGRATOR_STATE_WRITE(state, path, flag) &= ~PATH_RAY_TRANSPARENT_BACKGROUND;
+  INTEGRATOR_STATE_WRITE(state, path, rng_offset) += PRNG_BOUNCE_NUM;
+
+  return label;
+}
+
+template<uint64_t node_feature_mask>
+ccl_device int integrate_reflection_surface(KernelGlobals kg,
+                                            IntegratorState state,
+                                            ccl_private ShaderData *sd,
+                                            ccl_global float *ccl_restrict render_buffer)
+{
+  const int bounce = INTEGRATOR_STATE(state, path, bounce);
+  const float prev_ray_tmin = INTEGRATOR_STATE(state, ray, tmin);
+  if (bounce > 0) {
+    const float segment_len = fmaxf(sd->ray_length - prev_ray_tmin, 0.0f);
+    INTEGRATOR_STATE_WRITE(state, path, refraction_depth) += segment_len;
+  }
+
+  const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
+  const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+
+  surface_shader_eval<node_feature_mask>(
+      kg, state, sd, render_buffer, path_visibility, path_flag);
+
+  if (sd->runtime_flag & SR_CACHE_MISS) {
+    if (bounce > 0) {
+      const float segment_len = fmaxf(sd->ray_length - prev_ray_tmin, 0.0f);
+      INTEGRATOR_STATE_WRITE(state, path, refraction_depth) -= segment_len;
+    }
+    return LABEL_CACHE_MISS;
+  }
+
+  if (bounce == 0) {
+    return integrate_reflection_surface_bounce(kg, state, sd);
+  }
+
+  /* Skip pure transparent alpha cutouts along the reflected ray up to 4 hops. */
+  const uint16_t transparent_bounce = INTEGRATOR_STATE(state, path, transparent_bounce);
+  if ((sd->runtime_flag & SR_TRANSPARENT) &&
+      !(sd->runtime_flag & (SR_BSDF | SR_BSSRDF | SR_EMISSION)) && transparent_bounce < 4)
+  {
+    INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(sd->ray_length);
+    INTEGRATOR_STATE_WRITE(state, path, transparent_bounce) = transparent_bounce + 1;
+    return LABEL_TRANSMIT | LABEL_TRANSPARENT;
+  }
+
+  film_write_reflection_passes_surface(kg, state, sd, render_buffer);
+#ifdef __PASSES__
+  if (kernel_data.film.pass_reflection_direct != PASS_UNUSED) {
+    RNGState rng_state;
+    path_state_rng_load(state, &rng_state);
+    INTEGRATOR_STATE_WRITE(state, path, throughput) = one_spectrum();
+    INTEGRATOR_STATE_WRITE(state, path, bounce) = 0;
+    integrate_surface_direct_light<node_feature_mask>(kg, state, sd, &rng_state);
+  }
+#endif
+  return LABEL_NONE;
 }
 
 template<uint64_t node_feature_mask>
@@ -1080,6 +1309,9 @@ ccl_device int integrate_surface(KernelGlobals kg,
 
   if (path_flag & PATH_RAY_REFRACTION_PASS) {
     return integrate_refraction_surface<node_feature_mask>(kg, state, &sd, render_buffer);
+  }
+  if (path_flag & PATH_RAY_REFLECTION_PASS) {
+    return integrate_reflection_surface<node_feature_mask>(kg, state, &sd, render_buffer);
   }
 
   /* Skip most work for volume bounding surface. */
@@ -1119,6 +1351,21 @@ ccl_device int integrate_surface(KernelGlobals kg,
                                    !(sd.runtime_flag & (SR_BSDF | SR_BSSRDF | SR_TRANSPARENT));
       if (!is_full_holdout && surface_shader_has_refraction_or_transparency(&sd)) {
         integrator_split_refraction_pass(kg, state, &sd);
+      }
+    }
+
+    if (kernel_data.integrator.has_reflection_passes &&
+        (path_flag & PATH_RAY_TRANSPARENT_BACKGROUND) &&
+        !(path_flag & (PATH_RAY_SHADOW_CATCHER_PASS | PATH_RAY_AUX_PASS |
+                       PATH_RAY_REFLECTION_SPLIT_DONE | PATH_RAY_SUBSURFACE)))
+    {
+      path_flag |= PATH_RAY_REFLECTION_SPLIT_DONE;
+      INTEGRATOR_STATE_WRITE(state, path, flag) = path_flag;
+      const bool is_full_holdout = ((sd.runtime_flag & SR_HOLDOUT) ||
+                                    (sd.object_flag & SD_OBJECT_HOLDOUT_MASK)) &&
+                                   !(sd.runtime_flag & (SR_BSDF | SR_BSSRDF | SR_TRANSPARENT));
+      if (!is_full_holdout && surface_shader_has_reflection(&sd)) {
+        integrator_split_reflection_pass(kg, state, &sd);
       }
     }
 

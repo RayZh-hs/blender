@@ -295,7 +295,7 @@ ccl_device
 
       /* Transmission component */
       const float transmission_weight = saturatef(stack_load(stack, data.transmission_weight));
-      if (path_flag & PATH_RAY_REFRACTION_PASS) {
+      if (path_flag & PATH_RAY_AUX_PASS) {
         const float alpha = saturatef(stack_load(stack, data.alpha));
         const float pbr_w = mix_weight * alpha *
                             (1.0f - transmission_weight * (1.0f - metallic));
@@ -475,7 +475,7 @@ ccl_device
 
       const Spectrum weight = closure_weight * mix_weight;
       const float roughness = stack_load(stack, bsdf_data.roughness);
-      if (path_flag & PATH_RAY_REFRACTION_PASS) {
+      if (path_flag & PATH_RAY_AUX_PASS) {
         sd->closure_pbr_albedo += mix_weight * saturate(closure_weight);
         sd->closure_pbr_roughness += mix_weight * saturatef(roughness);
         sd->closure_pbr_weight += mix_weight;
@@ -578,7 +578,7 @@ ccl_device
 
           fresnel->ior = {rgb_to_spectrum(n), rgb_to_spectrum(k)};
           bsdf_microfacet_setup_fresnel_conductor(kg, bsdf, sd->wi, fresnel, is_multiggx);
-          if (path_flag & PATH_RAY_REFRACTION_PASS) {
+          if (path_flag & PATH_RAY_AUX_PASS) {
             sd->closure_pbr_albedo += mix_weight * saturate(fresnel_conductor(1.0f, fresnel->ior));
             sd->closure_pbr_roughness += mix_weight * roughness;
             sd->closure_pbr_metallic += mix_weight;
@@ -602,7 +602,7 @@ ccl_device
           fresnel->f0 = rgb_to_spectrum(color);
           const Spectrum f82 = rgb_to_spectrum(tint);
           bsdf_microfacet_setup_fresnel_f82_tint(kg, bsdf, sd->wi, fresnel, f82, is_multiggx);
-          if (path_flag & PATH_RAY_REFRACTION_PASS) {
+          if (path_flag & PATH_RAY_AUX_PASS) {
             sd->closure_pbr_albedo += mix_weight * fresnel->f0;
             sd->closure_pbr_roughness += mix_weight * roughness;
             sd->closure_pbr_metallic += mix_weight;
@@ -648,7 +648,7 @@ ccl_device
 
       const float linear_roughness = saturatef(stack_load(stack, bsdf_data.roughness));
       const float roughness = sqr(linear_roughness);
-      if (path_flag & PATH_RAY_REFRACTION_PASS) {
+      if (path_flag & PATH_RAY_AUX_PASS) {
         sd->closure_pbr_albedo += mix_weight * saturate(closure_weight);
         sd->closure_pbr_roughness += mix_weight * linear_roughness;
         sd->closure_pbr_metallic += mix_weight;

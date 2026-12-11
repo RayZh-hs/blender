@@ -110,6 +110,8 @@ class PathTraceWorkGPU : public PathTraceWork {
 
   bool has_shadow_catcher() const;
   bool has_refraction_passes() const;
+  bool has_reflection_passes() const;
+  int max_reflection_splits_per_path() const;
   int max_refraction_splits_per_path() const;
 
   /* Count how many currently scheduled paths can still split. */

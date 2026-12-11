@@ -114,9 +114,21 @@ const NodeEnum *Pass::get_type_enum()
     pass_type_enum.insert("refraction_roughness", PASS_REFRACTION_ROUGHNESS);
     pass_type_enum.insert("refraction_metallic", PASS_REFRACTION_METALLIC);
     pass_type_enum.insert("refraction_emission", PASS_REFRACTION_EMISSION);
+    pass_type_enum.insert("refraction_direct", PASS_REFRACTION_DIRECT);
+    pass_type_enum.insert("refraction_position", PASS_REFRACTION_POSITION);
     pass_type_enum.insert("refraction_throughput", PASS_REFRACTION_THROUGHPUT);
     pass_type_enum.insert("refraction_direction", PASS_REFRACTION_DIRECTION);
     pass_type_enum.insert("refraction_mask", PASS_REFRACTION_MASK);
+
+    /* Reflection passes. */
+    pass_type_enum.insert("reflection_albedo", PASS_REFLECTION_ALBEDO);
+    pass_type_enum.insert("reflection_normal", PASS_REFLECTION_NORMAL);
+    pass_type_enum.insert("reflection_depth", PASS_REFLECTION_DEPTH);
+    pass_type_enum.insert("reflection_emission", PASS_REFLECTION_EMISSION);
+    pass_type_enum.insert("reflection_direct", PASS_REFLECTION_DIRECT);
+    pass_type_enum.insert("reflection_throughput", PASS_REFLECTION_THROUGHPUT);
+    pass_type_enum.insert("reflection_direction", PASS_REFLECTION_DIRECTION);
+    pass_type_enum.insert("reflection_mask", PASS_REFLECTION_MASK);
 
 #ifdef WITH_CYCLES_DEBUG
     pass_type_enum.insert("guiding_color", PASS_GUIDING_COLOR);
@@ -406,14 +418,24 @@ PassInfo Pass::get_info(const PassType type,
     case PASS_REFRACTION_ALBEDO:
     case PASS_REFRACTION_NORMAL:
     case PASS_REFRACTION_EMISSION:
+    case PASS_REFRACTION_DIRECT:
+    case PASS_REFRACTION_POSITION:
     case PASS_REFRACTION_THROUGHPUT:
     case PASS_REFRACTION_DIRECTION:
+    case PASS_REFLECTION_ALBEDO:
+    case PASS_REFLECTION_NORMAL:
+    case PASS_REFLECTION_EMISSION:
+    case PASS_REFLECTION_DIRECT:
+    case PASS_REFLECTION_THROUGHPUT:
+    case PASS_REFLECTION_DIRECTION:
       pass_info.num_components = 3;
       break;
     case PASS_REFRACTION_DEPTH:
     case PASS_REFRACTION_ROUGHNESS:
     case PASS_REFRACTION_METALLIC:
     case PASS_REFRACTION_MASK:
+    case PASS_REFLECTION_DEPTH:
+    case PASS_REFLECTION_MASK:
       pass_info.num_components = 1;
       break;
 

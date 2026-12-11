@@ -1735,6 +1735,66 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         default=False,
         update=update_render_passes,
     )
+    use_pass_refraction_direct: BoolProperty(
+        name="Refraction Direct",
+        description="Deliver shadowed direct lighting at refracted hidden surface",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_refraction_position: BoolProperty(
+        name="Refraction Position",
+        description="Deliver world-space position of refracted hidden surface",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_albedo: BoolProperty(
+        name="Reflection Albedo",
+        description="Deliver 1-bounce reflected surface albedo pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_normal: BoolProperty(
+        name="Reflection Normal",
+        description="Deliver 1-bounce reflected surface normal pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_depth: BoolProperty(
+        name="Reflection Depth",
+        description="Deliver 1-bounce reflected surface depth pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_emission: BoolProperty(
+        name="Reflection Emission",
+        description="Deliver 1-bounce reflected surface emission pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_direct: BoolProperty(
+        name="Reflection Direct",
+        description="Deliver 1-bounce reflected surface shadowed direct lighting pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_throughput: BoolProperty(
+        name="Reflection Throughput",
+        description="Deliver 1-bounce reflection Fresnel throughput pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_direction: BoolProperty(
+        name="Reflection Direction",
+        description="Deliver 1-bounce reflection ray direction pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_mask: BoolProperty(
+        name="Reflection Mask",
+        description="Deliver 1-bounce reflection hit/occlusion mask pass",
+        default=False,
+        update=update_render_passes,
+    )
 
     _refraction_pass_props = (
         ("use_pass_refraction_albedo", "Refraction Albedo", "Deliver 1-time refraction albedo pass"),
@@ -1743,9 +1803,19 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         ("use_pass_refraction_roughness", "Refraction Roughness", "Deliver 1-time refraction roughness pass"),
         ("use_pass_refraction_metallic", "Refraction Metallic", "Deliver 1-time refraction metallic pass"),
         ("use_pass_refraction_emission", "Refraction Emission", "Deliver 1-time refraction emission pass"),
+        ("use_pass_refraction_direct", "Refraction Direct", "Deliver 1-time refraction direct light pass"),
+        ("use_pass_refraction_position", "Refraction Position", "Deliver 1-time refraction position pass"),
         ("use_pass_refraction_throughput", "Refraction Throughput", "Deliver 1-time refraction throughput pass"),
         ("use_pass_refraction_direction", "Refraction Direction", "Deliver 1-time refraction direction pass"),
         ("use_pass_refraction_mask", "Refraction Mask", "Deliver 1-time refraction mask pass"),
+        ("use_pass_reflection_albedo", "Reflection Albedo", "Deliver 1-bounce reflection albedo pass"),
+        ("use_pass_reflection_normal", "Reflection Normal", "Deliver 1-bounce reflection normal pass"),
+        ("use_pass_reflection_depth", "Reflection Depth", "Deliver 1-bounce reflection depth pass"),
+        ("use_pass_reflection_emission", "Reflection Emission", "Deliver 1-bounce reflection emission pass"),
+        ("use_pass_reflection_direct", "Reflection Direct", "Deliver 1-bounce reflection direct light pass"),
+        ("use_pass_reflection_throughput", "Reflection Throughput", "Deliver 1-bounce reflection throughput pass"),
+        ("use_pass_reflection_direction", "Reflection Direction", "Deliver 1-bounce reflection direction pass"),
+        ("use_pass_reflection_mask", "Reflection Mask", "Deliver 1-bounce reflection hit mask pass"),
     )
 
     @classmethod

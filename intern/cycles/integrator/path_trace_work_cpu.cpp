@@ -122,11 +122,12 @@ void PathTraceWorkCPU::render_samples_full_pipeline(ThreadKernelGlobalsCPU *kern
 {
   const bool has_bake = device_scene_->data.bake.use;
 
-  IntegratorStateCPU integrator_states[3];
+  IntegratorStateCPU integrator_states[4];
 
   IntegratorStateCPU *state = &integrator_states[0];
   IntegratorStateCPU *shadow_catcher_state = nullptr;
   IntegratorStateCPU *refraction_state = nullptr;
+  IntegratorStateCPU *reflection_state = nullptr;
 
   if (device_scene_->data.integrator.has_shadow_catcher) {
     shadow_catcher_state = &integrator_states[1];
@@ -135,6 +136,10 @@ void PathTraceWorkCPU::render_samples_full_pipeline(ThreadKernelGlobalsCPU *kern
   if (device_scene_->data.integrator.has_refraction_passes) {
     refraction_state = &integrator_states[2];
     path_state_init_queues(refraction_state);
+  }
+  if (device_scene_->data.integrator.has_reflection_passes) {
+    reflection_state = &integrator_states[3];
+    path_state_init_queues(reflection_state);
   }
 
   KernelWorkTile sample_work_tile = work_tile;
@@ -206,6 +211,26 @@ void PathTraceWorkCPU::render_samples_full_pipeline(ThreadKernelGlobalsCPU *kern
       kernel_globals->data.integrator.train_guiding = prev_train_guiding;
 #endif
       path_state_init_queues(refraction_state);
+    }
+
+    if (reflection_state && reflection_state->path.queued_kernel != 0) {
+      const int R = kernel_globals->data.integrator.refraction_samples;
+      const int S = kernel_globals->data.integrator.aa_samples;
+      const int base_sample = reflection_state->path.sample;
+      const int r_step = (S > 0 && S < R) ? S : R;
+#if defined(WITH_PATH_GUIDING)
+      const bool prev_train_guiding = kernel_globals->data.integrator.train_guiding;
+      kernel_globals->data.integrator.train_guiding = false;
+#endif
+      for (int r = base_sample; r < R; r += r_step) {
+        IntegratorStateCPU run_state = *reflection_state;
+        run_state.path.sample = r;
+        kernels_.integrator_megakernel(kernel_globals, &run_state, render_buffer);
+      }
+#if defined(WITH_PATH_GUIDING)
+      kernel_globals->data.integrator.train_guiding = prev_train_guiding;
+#endif
+      path_state_init_queues(reflection_state);
     }
 
     if (kernel_globals->data.film.pass_render_time != PASS_UNUSED) {

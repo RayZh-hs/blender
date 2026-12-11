@@ -17,7 +17,7 @@ ccl_device_inline bool svm_node_aov_check(const uint32_t path_flag,
   const bool is_primary = (path_flag & PATH_RAY_TRANSPARENT_BACKGROUND) &&
                           (!(path_flag & (PATH_RAY_SINGLE_PASS_DONE |
                                           PATH_RAY_SHADOW_CATCHER_PASS |
-                                          PATH_RAY_REFRACTION_PASS)));
+                                          PATH_RAY_AUX_PASS)));
 
   return ((render_buffer != nullptr) && is_primary);
 }

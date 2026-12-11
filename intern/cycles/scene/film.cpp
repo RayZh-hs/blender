@@ -163,6 +163,7 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_flag = 0;
   kfilm->denoising_pass_flag = 0;
   kfilm->refraction_pass_flag = 0;
+  kfilm->reflection_pass_flag = 0;
 
   kfilm->use_approximate_shadow_catcher = get_use_approximate_shadow_catcher();
 
@@ -226,9 +227,19 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_refraction_roughness = PASS_UNUSED;
   kfilm->pass_refraction_metallic = PASS_UNUSED;
   kfilm->pass_refraction_emission = PASS_UNUSED;
+  kfilm->pass_refraction_direct = PASS_UNUSED;
+  kfilm->pass_refraction_position = PASS_UNUSED;
   kfilm->pass_refraction_throughput = PASS_UNUSED;
   kfilm->pass_refraction_direction = PASS_UNUSED;
   kfilm->pass_refraction_mask = PASS_UNUSED;
+  kfilm->pass_reflection_albedo = PASS_UNUSED;
+  kfilm->pass_reflection_normal = PASS_UNUSED;
+  kfilm->pass_reflection_depth = PASS_UNUSED;
+  kfilm->pass_reflection_emission = PASS_UNUSED;
+  kfilm->pass_reflection_direct = PASS_UNUSED;
+  kfilm->pass_reflection_throughput = PASS_UNUSED;
+  kfilm->pass_reflection_direction = PASS_UNUSED;
+  kfilm->pass_reflection_mask = PASS_UNUSED;
 
   bool have_cryptomatte = false;
   bool have_aov_color = false;
@@ -280,9 +291,12 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
     else if (pass->get_type() <= PASS_CATEGORY_BAKE_END) {
       /* Bake passes do not use a bitflag mask. */
     }
-    else {
-      assert(pass->get_type() <= PASS_CATEGORY_REFRACTION_END);
+    else if (pass->get_type() <= PASS_CATEGORY_REFRACTION_END) {
       kfilm->refraction_pass_flag |= pass_flag;
+    }
+    else {
+      assert(pass->get_type() <= PASS_CATEGORY_REFLECTION_END);
+      kfilm->reflection_pass_flag |= pass_flag;
     }
 
     if (!pass->get_lightgroup().empty()) {
@@ -483,6 +497,12 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
       case PASS_REFRACTION_EMISSION:
         kfilm->pass_refraction_emission = kfilm->pass_stride;
         break;
+      case PASS_REFRACTION_DIRECT:
+        kfilm->pass_refraction_direct = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_POSITION:
+        kfilm->pass_refraction_position = kfilm->pass_stride;
+        break;
       case PASS_REFRACTION_THROUGHPUT:
         kfilm->pass_refraction_throughput = kfilm->pass_stride;
         break;
@@ -491,6 +511,30 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         break;
       case PASS_REFRACTION_MASK:
         kfilm->pass_refraction_mask = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_ALBEDO:
+        kfilm->pass_reflection_albedo = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_NORMAL:
+        kfilm->pass_reflection_normal = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_DEPTH:
+        kfilm->pass_reflection_depth = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_EMISSION:
+        kfilm->pass_reflection_emission = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_DIRECT:
+        kfilm->pass_reflection_direct = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_THROUGHPUT:
+        kfilm->pass_reflection_throughput = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_DIRECTION:
+        kfilm->pass_reflection_direction = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_MASK:
+        kfilm->pass_reflection_mask = kfilm->pass_stride;
         break;
       default:
         assert(false);
@@ -674,6 +718,9 @@ void Film::update_passes(Scene *scene)
     if (is_refraction_surface_pass(pass->get_type())) {
       add_auto_pass(scene, PASS_REFRACTION_MASK);
     }
+    if (is_reflection_surface_pass(pass->get_type())) {
+      add_auto_pass(scene, PASS_REFLECTION_MASK);
+    }
 
     /* NOTE: Enable all denoised passes when storage is requested.
      * This way it is possible to tweak denoiser parameters later on. */
@@ -722,7 +769,7 @@ void Film::update_passes(Scene *scene)
   const bool have_ao_pass = Pass::contains(scene->passes, PASS_AO);
   bool have_refraction_passes = false;
   for (const Pass *pass : scene->passes) {
-    if (is_refraction_pass(pass->get_type())) {
+    if (is_refraction_pass(pass->get_type()) || is_reflection_pass(pass->get_type())) {
       have_refraction_passes = true;
       break;
     }

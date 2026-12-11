@@ -324,16 +324,19 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
                                            sample_clamp_indirect * 3.0f;
 
   bool has_refraction_passes = false;
+  bool has_reflection_passes = false;
   for (const Pass *pass : scene->passes) {
     if (is_refraction_pass(pass->get_type())) {
       has_refraction_passes = true;
-      break;
+    }
+    if (is_reflection_pass(pass->get_type())) {
+      has_reflection_passes = true;
     }
   }
 
   const int clamped_aa_samples = min(aa_samples, MAX_SAMPLES);
   const int clamped_refraction_samples = clamp(refraction_samples, 1, MAX_SAMPLES);
-  const int pattern_samples = has_refraction_passes ?
+  const int pattern_samples = (has_refraction_passes || has_reflection_passes) ?
                                   max(clamped_aa_samples, clamped_refraction_samples) :
                                   clamped_aa_samples;
 
@@ -408,6 +411,7 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
   scene_has_shadow_catcher_ = scene->has_shadow_catcher();
   kintegrator->has_shadow_catcher = scene_has_shadow_catcher_;
   kintegrator->has_refraction_passes = has_refraction_passes;
+  kintegrator->has_reflection_passes = has_reflection_passes;
   kintegrator->refraction_samples = clamped_refraction_samples;
   kintegrator->aa_samples = clamped_aa_samples;
 

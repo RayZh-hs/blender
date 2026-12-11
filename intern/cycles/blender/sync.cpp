@@ -819,9 +819,19 @@ static bool get_known_pass_type(blender::RenderPass &b_pass, PassType &type, Pas
   MAP_PASS("Refraction Roughness", PASS_REFRACTION_ROUGHNESS, true);
   MAP_PASS("Refraction Metallic", PASS_REFRACTION_METALLIC, true);
   MAP_PASS("Refraction Emission", PASS_REFRACTION_EMISSION, true);
+  MAP_PASS("Refraction Direct", PASS_REFRACTION_DIRECT, true);
+  MAP_PASS("Refraction Position", PASS_REFRACTION_POSITION, true);
   MAP_PASS("Refraction Throughput", PASS_REFRACTION_THROUGHPUT, true);
   MAP_PASS("Refraction Direction", PASS_REFRACTION_DIRECTION, true);
   MAP_PASS("Refraction Mask", PASS_REFRACTION_MASK, true);
+  MAP_PASS("Reflection Albedo", PASS_REFLECTION_ALBEDO, true);
+  MAP_PASS("Reflection Normal", PASS_REFLECTION_NORMAL, true);
+  MAP_PASS("Reflection Depth", PASS_REFLECTION_DEPTH, true);
+  MAP_PASS("Reflection Emission", PASS_REFLECTION_EMISSION, true);
+  MAP_PASS("Reflection Direct", PASS_REFLECTION_DIRECT, true);
+  MAP_PASS("Reflection Throughput", PASS_REFLECTION_THROUGHPUT, true);
+  MAP_PASS("Reflection Direction", PASS_REFLECTION_DIRECTION, true);
+  MAP_PASS("Reflection Mask", PASS_REFLECTION_MASK, true);
 
   if (string_startswith(name, cryptomatte_prefix)) {
     type = PASS_CRYPTOMATTE;

@@ -2967,7 +2967,7 @@ volume_integrate_refraction(KernelGlobals kg,
     sd.P = ray->P + ray->D * ray->tmin;
     const Spectrum extinction = volume_shader_eval_extinction<false>(
         kg, state, &sd, PATH_RAY_VISIBILITY_TRANSMIT, path_flag);
-    if (sd.flag & SD_CACHE_MISS) {
+    if (sd.runtime_flag & SR_CACHE_MISS) {
       return VOLUME_PATH_CACHE_MISS;
     }
     if (!is_zero(extinction)) {
@@ -2981,7 +2981,7 @@ volume_integrate_refraction(KernelGlobals kg,
     sd.P = ray->P + ray->D * ray->tmin;
     const Spectrum extinction = volume_shader_eval_extinction<false>(
         kg, state, &sd, PATH_RAY_VISIBILITY_TRANSMIT, path_flag);
-    if (sd.flag & SD_CACHE_MISS) {
+    if (sd.runtime_flag & SR_CACHE_MISS) {
       return VOLUME_PATH_CACHE_MISS;
     }
     if (!is_zero(extinction)) {
@@ -3003,7 +3003,7 @@ volume_integrate_refraction(KernelGlobals kg,
       for (int step = 0; volume_ray_marching_advance(step, ray, &sd.P, vstep); step++) {
         const Spectrum sigma_t = volume_shader_eval_extinction<false>(
             kg, state, &sd, PATH_RAY_VISIBILITY_TRANSMIT, path_flag);
-        if (sd.flag & SD_CACHE_MISS) {
+        if (sd.runtime_flag & SR_CACHE_MISS) {
           return VOLUME_PATH_CACHE_MISS;
         }
         sum += (-sigma_t * vstep.t.length());
@@ -3030,7 +3030,7 @@ volume_integrate_refraction(KernelGlobals kg,
                                                           &rng_state,
                                                           PATH_RAY_VISIBILITY_TRANSMIT,
                                                           path_flag);
-          if (sd.flag & SD_CACHE_MISS) {
+          if (sd.runtime_flag & SR_CACHE_MISS) {
             return VOLUME_PATH_CACHE_MISS;
           }
           throughput *= saturate(tr);
@@ -3079,7 +3079,7 @@ ccl_device_inline void integrator_shade_volume_setup(KernelGlobals kg,
 
   /* Assign flag to transmitted volume rays for scattering probability guiding. */
   if (INTEGRATOR_STATE(state, path, bounce) == 0 &&
-      !(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS))
+      !(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_AUX_PASS))
   {
     INTEGRATOR_STATE_WRITE(state, path, flag) |= PATH_RAY_VOLUME_PRIMARY_TRANSMIT;
   }
@@ -3128,7 +3128,7 @@ ccl_device void integrator_shade_volume(KernelGlobals kg,
   integrator_shade_volume_setup(kg, state, &ray, &isect);
 
   const VolumeIntegrateEvent event =
-      (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) ?
+      (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_AUX_PASS) ?
           volume_integrate_refraction(kg, state, &ray, &isect) :
           volume_integrate(kg, state, &ray, render_buffer);
   if (event == VOLUME_PATH_CACHE_MISS) {
@@ -3151,7 +3151,7 @@ ccl_device void integrator_shade_volume_ray_marching(KernelGlobals kg,
   integrator_shade_volume_setup(kg, state, &ray, &isect);
 
   const VolumeIntegrateEvent event =
-      (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) ?
+      (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_AUX_PASS) ?
           volume_integrate_refraction(kg, state, &ray, &isect) :
           volume_integrate_ray_marching(kg, state, &ray, render_buffer);
   if (event == VOLUME_PATH_CACHE_MISS) {

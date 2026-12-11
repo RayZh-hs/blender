@@ -874,12 +874,13 @@ bool PathTraceWorkGPU::enqueue_work_tiles(bool &finished)
   int max_num_camera_paths = max_num_paths_;
   int num_predicted_splits = 0;
 
-  if (has_shadow_catcher() || has_refraction_passes()) {
-    /* When there are shadow catchers or auxiliary refraction passes in the scene, primary hits can
-     * split the state. Ensure enough space in the path states array to fit all in-flight and newly
-     * scheduled split states. */
+  if (has_shadow_catcher() || has_refraction_passes() || has_reflection_passes()) {
+    /* When there are shadow catchers or auxiliary refraction/reflection passes in the scene,
+     * primary hits can split the state. Ensure enough space in the path states array to fit all
+     * in-flight and newly scheduled split states. */
     const int splits_per_new_path = (has_shadow_catcher() ? 1 : 0) +
-                                    max_refraction_splits_per_path();
+                                    max_refraction_splits_per_path() +
+                                    max_reflection_splits_per_path();
     const int num_scheduled_possible_split = shadow_catcher_count_possible_splits();
 
     const int num_available_paths = max(
@@ -921,7 +922,7 @@ bool PathTraceWorkGPU::enqueue_work_tiles(bool &finished)
    * known maximum path index, which makes computing active index arrays slow. */
   compact_main_paths(num_active_paths);
 
-  if (has_shadow_catcher() || has_refraction_passes()) {
+  if (has_shadow_catcher() || has_refraction_passes() || has_reflection_passes()) {
     integrator_next_main_path_index_.data()[0] = num_paths;
     queue_->copy_to_device(integrator_next_main_path_index_);
   }
@@ -1322,9 +1323,24 @@ bool PathTraceWorkGPU::has_refraction_passes() const
   return device_scene_->data.integrator.has_refraction_passes;
 }
 
+bool PathTraceWorkGPU::has_reflection_passes() const
+{
+  return device_scene_->data.integrator.has_reflection_passes;
+}
+
 int PathTraceWorkGPU::max_refraction_splits_per_path() const
 {
   if (!has_refraction_passes()) {
+    return 0;
+  }
+  const int R = max(device_scene_->data.integrator.refraction_samples, 1);
+  const int S = device_scene_->data.integrator.aa_samples;
+  return (S > 0 && S < R) ? divide_up(R, S) : 1;
+}
+
+int PathTraceWorkGPU::max_reflection_splits_per_path() const
+{
+  if (!has_reflection_passes()) {
     return 0;
   }
   const int R = max(device_scene_->data.integrator.refraction_samples, 1);
@@ -1338,7 +1354,7 @@ int PathTraceWorkGPU::shadow_catcher_count_possible_splits()
     return 0;
   }
 
-  if (!has_shadow_catcher() && !has_refraction_passes()) {
+  if (!has_shadow_catcher() && !has_refraction_passes() && !has_reflection_passes()) {
     return 0;
   }
 

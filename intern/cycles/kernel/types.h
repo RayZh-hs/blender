@@ -307,6 +307,14 @@ enum PathRayFlag : uint32_t {
 
   /* Primary ray already checked/spawned the auxiliary refraction pass split. */
   PATH_RAY_REFRACTION_SPLIT_DONE = (1U << 29U),
+
+  /* Auxiliary path tracing 1-bounce reflection passes on glossy/metallic/glass pixels. */
+  PATH_RAY_REFLECTION_PASS = (1U << 30U),
+
+  /* Primary ray already checked/spawned the auxiliary reflection pass split. */
+  PATH_RAY_REFLECTION_SPLIT_DONE = (1U << 31U),
+
+  PATH_RAY_AUX_PASS = (PATH_RAY_REFRACTION_PASS | PATH_RAY_REFLECTION_PASS),
 };
 
 // 8bit enum, just in case we need to move more variables in it
@@ -473,10 +481,23 @@ enum PassType {
   PASS_REFRACTION_ROUGHNESS,
   PASS_REFRACTION_METALLIC,
   PASS_REFRACTION_EMISSION,
+  PASS_REFRACTION_DIRECT,
+  PASS_REFRACTION_POSITION,
   PASS_REFRACTION_THROUGHPUT,
   PASS_REFRACTION_DIRECTION,
   PASS_REFRACTION_MASK,
   PASS_CATEGORY_REFRACTION_END = 159,
+
+  /* 1-bounce Reflection passes (mirrors, metals, glossy surfaces, and glass front-Fresnel). */
+  PASS_REFLECTION_ALBEDO = 160,
+  PASS_REFLECTION_NORMAL,
+  PASS_REFLECTION_DEPTH,
+  PASS_REFLECTION_EMISSION,
+  PASS_REFLECTION_DIRECT,
+  PASS_REFLECTION_THROUGHPUT,
+  PASS_REFLECTION_DIRECTION,
+  PASS_REFLECTION_MASK,
+  PASS_CATEGORY_REFLECTION_END = 191,
 
   PASS_DENOISING_PREVIOUS,
 
@@ -493,7 +514,17 @@ ccl_device_inline bool is_refraction_pass(const PassType type)
  * actual hit count stored in PASS_REFRACTION_MASK rather than total RSPP. */
 ccl_device_inline bool is_refraction_surface_pass(const PassType type)
 {
-  return (type >= PASS_REFRACTION_ALBEDO && type <= PASS_REFRACTION_EMISSION);
+  return (type >= PASS_REFRACTION_ALBEDO && type <= PASS_REFRACTION_POSITION);
+}
+
+ccl_device_inline bool is_reflection_pass(const PassType type)
+{
+  return (type >= PASS_REFLECTION_ALBEDO && type <= PASS_CATEGORY_REFLECTION_END);
+}
+
+ccl_device_inline bool is_reflection_surface_pass(const PassType type)
+{
+  return (type >= PASS_REFLECTION_ALBEDO && type <= PASS_REFLECTION_DIRECT);
 }
 
 ccl_device_inline uint film_refraction_sample_count(const uint num_samples,

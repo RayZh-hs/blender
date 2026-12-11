@@ -261,12 +261,14 @@ void PassAccessor::init_kernel_film_convert(KernelFilmConvert *kfilm_convert,
   /* Background is not denoised, so always use noisy pass. */
   kfilm_convert->pass_background = buffer_params.get_pass_offset(PASS_BACKGROUND);
 
-  kfilm_convert->is_refraction_pass = is_refraction_pass(type);
+  kfilm_convert->is_refraction_pass = is_refraction_pass(type) || is_reflection_pass(type);
   kfilm_convert->refraction_samples = max(buffer_params.refraction_samples, 1);
   kfilm_convert->aa_samples = max(buffer_params.samples, 0);
-  kfilm_convert->pass_refraction_mask = is_refraction_surface_pass(type) ?
-                                            buffer_params.get_pass_offset(PASS_REFRACTION_MASK) :
-                                            PASS_UNUSED;
+  kfilm_convert->pass_refraction_mask =
+      is_refraction_surface_pass(type) ?
+          buffer_params.get_pass_offset(PASS_REFRACTION_MASK) :
+          (is_reflection_surface_pass(type) ? buffer_params.get_pass_offset(PASS_REFLECTION_MASK) :
+                                              PASS_UNUSED);
 
   /* If we have a sample count pass, we must perform the division in the kernel instead
    * (unless the sample count pass is the one being read). */

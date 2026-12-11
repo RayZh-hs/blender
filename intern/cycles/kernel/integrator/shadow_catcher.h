@@ -55,7 +55,7 @@ ccl_device_inline uint kernel_path_possible_splits_count(KernelGlobals kg,
 
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
   if (!(path_flag & PATH_RAY_TRANSPARENT_BACKGROUND) ||
-      (path_flag & (PATH_RAY_SHADOW_CATCHER_PASS | PATH_RAY_REFRACTION_PASS)))
+      (path_flag & (PATH_RAY_SHADOW_CATCHER_PASS | PATH_RAY_AUX_PASS)))
   {
     return 0;
   }
@@ -68,6 +68,16 @@ ccl_device_inline uint kernel_path_possible_splits_count(KernelGlobals kg,
 #endif
   if (kernel_data.integrator.has_refraction_passes &&
       !(path_flag & PATH_RAY_REFRACTION_SPLIT_DONE))
+  {
+    const int R = kernel_data.integrator.refraction_samples;
+    const int S = kernel_data.integrator.aa_samples;
+    const int s = INTEGRATOR_STATE(state, path, sample);
+    if (s < R) {
+      splits += (S > 0 && S < R) ? uint((R - s + S - 1) / S) : 1u;
+    }
+  }
+  if (kernel_data.integrator.has_reflection_passes &&
+      !(path_flag & PATH_RAY_REFLECTION_SPLIT_DONE))
   {
     const int R = kernel_data.integrator.refraction_samples;
     const int S = kernel_data.integrator.aa_samples;
