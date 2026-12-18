@@ -70,7 +70,7 @@ ccl_device_inline void surface_shader_refraction_pbr(KernelGlobals kg,
 {
   if (sd->closure_pbr_weight > 0.0f) {
     const float inv_w = 1.0f / sd->closure_pbr_weight;
-    *r_albedo = saturate(sd->closure_pbr_albedo * inv_w);
+    *r_albedo = sd->closure_pbr_albedo * inv_w;
     *r_roughness = saturatef(sd->closure_pbr_roughness * inv_w);
     *r_metallic = saturatef(sd->closure_pbr_metallic * inv_w);
     return;
@@ -153,92 +153,104 @@ ccl_device_inline void surface_shader_refraction_pbr(KernelGlobals kg,
   }
 }
 
-ccl_device_inline void film_write_refraction_passes_surface(
-    KernelGlobals kg,
-    ConstIntegratorState state,
-    const ccl_private ShaderData *sd,
-    ccl_global float *ccl_restrict render_buffer)
-{
-#ifdef __PASSES__
-  const int flag = kernel_data.film.refraction_pass_flag;
-  if (!flag) {
-    return;
-  }
+/* One endpoint writer for both optical queries. Only the film offsets differ. */
+#define AUX_OFFSET(field) \
+  (reflection ? kernel_data.film.pass_reflection_##field : kernel_data.film.pass_refraction_##field)
 
-  ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
-
-  Spectrum albedo = zero_spectrum();
-  float roughness = 0.0f;
-  float metallic = 0.0f;
-  if (flag &
-      (PASSMASK(REFRACTION_ALBEDO) | PASSMASK(REFRACTION_ROUGHNESS) |
-       PASSMASK(REFRACTION_METALLIC)))
-  {
-    surface_shader_refraction_pbr(kg, sd, &albedo, &roughness, &metallic);
-  }
-
-  if (flag & PASSMASK(REFRACTION_ALBEDO)) {
-    film_write_pass_spectrum(buffer + kernel_data.film.pass_refraction_albedo, albedo);
-  }
-  if (flag & PASSMASK(REFRACTION_NORMAL)) {
-    const float3 normal = surface_shader_average_normal(sd);
-    film_write_pass_float3(buffer + kernel_data.film.pass_refraction_normal, normal);
-  }
-  if (flag & PASSMASK(REFRACTION_DEPTH)) {
-    const float depth = fmaxf(INTEGRATOR_STATE(state, path, refraction_depth), 0.0f);
-    film_write_pass_float(buffer + kernel_data.film.pass_refraction_depth, depth);
-  }
-  if (flag & PASSMASK(REFRACTION_ROUGHNESS)) {
-    film_write_pass_float(buffer + kernel_data.film.pass_refraction_roughness, roughness);
-  }
-  if (flag & PASSMASK(REFRACTION_METALLIC)) {
-    film_write_pass_float(buffer + kernel_data.film.pass_refraction_metallic, metallic);
-  }
-  if (flag & PASSMASK(REFRACTION_EMISSION)) {
-    const Spectrum emission = max(surface_shader_emission(sd), zero_spectrum());
-    film_write_pass_spectrum(buffer + kernel_data.film.pass_refraction_emission, emission);
-  }
-  if (flag & PASSMASK(REFRACTION_POSITION)) {
-    film_write_pass_float3(buffer + kernel_data.film.pass_refraction_position, sd->P);
-  }
-  if (flag & PASSMASK(REFRACTION_THROUGHPUT)) {
-    const Spectrum throughput = saturate(INTEGRATOR_STATE(state, path, throughput));
-    film_write_pass_spectrum(buffer + kernel_data.film.pass_refraction_throughput, throughput);
-  }
-  if (flag & PASSMASK(REFRACTION_DIRECTION)) {
-    const float3 direction = safe_normalize(INTEGRATOR_STATE(state, ray, D));
-    film_write_pass_float3(buffer + kernel_data.film.pass_refraction_direction, direction);
-  }
-  if (flag & PASSMASK(REFRACTION_MASK)) {
-    film_write_pass_float(buffer + kernel_data.film.pass_refraction_mask, 1.0f);
-  }
-#endif
-}
-
-ccl_device_inline void film_write_refraction_passes_background(
+template<bool reflection>
+ccl_device_inline void film_write_auxiliary_ray(
     KernelGlobals kg, ConstIntegratorState state, ccl_global float *ccl_restrict render_buffer)
 {
 #ifdef __PASSES__
-  const int flag = kernel_data.film.refraction_pass_flag;
-  if (!flag) {
-    return;
-  }
-
-  /* When the refracted ray exits into nothing/sky, only throughput and direction are non-zero;
-   * hidden surface properties (albedo, normal, depth, roughness, metallic, emission, mask)
-   * remain 0. */
   ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
-
-  if (flag & PASSMASK(REFRACTION_THROUGHPUT)) {
-    const Spectrum throughput = saturate(INTEGRATOR_STATE(state, path, throughput));
-    film_write_pass_spectrum(buffer + kernel_data.film.pass_refraction_throughput, throughput);
+  if (AUX_OFFSET(throughput) != PASS_UNUSED) {
+    const Spectrum throughput = INTEGRATOR_STATE(state, path, throughput);
+    film_write_pass_spectrum(buffer + AUX_OFFSET(throughput),
+                             kernel_data.film.use_sdpb ? throughput : saturate(throughput));
   }
-  if (flag & PASSMASK(REFRACTION_DIRECTION)) {
-    const float3 direction = safe_normalize(INTEGRATOR_STATE(state, ray, D));
-    film_write_pass_float3(buffer + kernel_data.film.pass_refraction_direction, direction);
+  if (AUX_OFFSET(direction) != PASS_UNUSED) {
+    film_write_pass_float3(buffer + AUX_OFFSET(direction),
+                           safe_normalize(INTEGRATOR_STATE(state, ray, D)));
   }
 #endif
 }
+
+template<bool reflection>
+ccl_device_inline void film_write_auxiliary_surface(KernelGlobals kg,
+                                                    ConstIntegratorState state,
+                                                    const ccl_private ShaderData *sd,
+                                                    ccl_global float *ccl_restrict render_buffer)
+{
+#ifdef __PASSES__
+  film_write_auxiliary_ray<reflection>(kg, state, render_buffer);
+  ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
+  film_write_principled_inputs<reflection ? 1 : 2>(kg, sd, buffer);
+  Spectrum albedo = zero_spectrum();
+  float roughness = 0.0f;
+  float metallic = 0.0f;
+  if (AUX_OFFSET(albedo) != PASS_UNUSED || AUX_OFFSET(roughness) != PASS_UNUSED ||
+      AUX_OFFSET(metallic) != PASS_UNUSED)
+  {
+    surface_shader_refraction_pbr(kg, sd, &albedo, &roughness, &metallic);
+  }
+  const float inv = safe_divide(1.0f, sd->closure_pbr_weight);
+  const Spectrum emission = max(surface_shader_emission(sd), zero_spectrum());
+  const Spectrum beta = INTEGRATOR_STATE(state, path, throughput);
+
+  if (AUX_OFFSET(albedo) != PASS_UNUSED) {
+    film_write_pass_spectrum(buffer + AUX_OFFSET(albedo), albedo);
+  }
+  if (AUX_OFFSET(normal) != PASS_UNUSED) {
+    film_write_pass_float3(buffer + AUX_OFFSET(normal), surface_shader_average_normal(sd));
+  }
+  if (AUX_OFFSET(geo_normal) != PASS_UNUSED) {
+    film_write_pass_float3(buffer + AUX_OFFSET(geo_normal), sd->Ng);
+  }
+  if (AUX_OFFSET(depth) != PASS_UNUSED) {
+    film_write_pass_float(buffer + AUX_OFFSET(depth), fmaxf(INTEGRATOR_STATE(state, path, refraction_depth), 0.0f));
+  }
+  if (AUX_OFFSET(position) != PASS_UNUSED) {
+    film_write_pass_float3(buffer + AUX_OFFSET(position), sd->P);
+  }
+  if (AUX_OFFSET(roughness) != PASS_UNUSED) {
+    film_write_pass_float(buffer + AUX_OFFSET(roughness), roughness);
+  }
+  if (AUX_OFFSET(metallic) != PASS_UNUSED) {
+    film_write_pass_float(buffer + AUX_OFFSET(metallic), metallic);
+  }
+  if (AUX_OFFSET(optics) != PASS_UNUSED) {
+    film_write_pass_float3(buffer + AUX_OFFSET(optics), make_float3(0.0f, 1.5f, 0.5f) + inv * sd->closure_pbr_optics);
+  }
+  if (AUX_OFFSET(alpha) != PASS_UNUSED) {
+    film_write_pass_float(buffer + AUX_OFFSET(alpha), 1.0f + inv * sd->closure_pbr_alpha);
+  }
+  if (AUX_OFFSET(bsdf) != PASS_UNUSED) {
+    film_write_pass_float3(buffer + AUX_OFFSET(bsdf), make_float3(0.0f, 0.03f, 0.0f) + inv * sd->closure_pbr_bsdf);
+  }
+  if (AUX_OFFSET(anisotropic) != PASS_UNUSED) {
+    film_write_pass_float(buffer + AUX_OFFSET(anisotropic), inv * sd->closure_pbr_anisotropic);
+  }
+  if (AUX_OFFSET(diffuse_color) != PASS_UNUSED) {
+    film_write_pass_spectrum(buffer + AUX_OFFSET(diffuse_color), surface_shader_diffuse(kg, sd));
+  }
+  if (AUX_OFFSET(glossy_color) != PASS_UNUSED) {
+    film_write_pass_spectrum(buffer + AUX_OFFSET(glossy_color), surface_shader_glossy(kg, sd));
+  }
+  if (AUX_OFFSET(transmission_color) != PASS_UNUSED) {
+    film_write_pass_spectrum(buffer + AUX_OFFSET(transmission_color), surface_shader_transmission(kg, sd));
+  }
+  if (AUX_OFFSET(emission) != PASS_UNUSED) {
+    film_write_pass_spectrum(buffer + AUX_OFFSET(emission), emission);
+  }
+  if (AUX_OFFSET(transport) != PASS_UNUSED) {
+    film_write_pass_spectrum(buffer + AUX_OFFSET(transport), beta * emission);
+  }
+  if (AUX_OFFSET(mask) != PASS_UNUSED) {
+    film_write_pass_float(buffer + AUX_OFFSET(mask), 1.0f);
+  }
+#endif
+}
+#undef AUX_OFFSET
 
 /* Sample deterministic refraction (or internal TIR when inside dielectric) on a MicrofacetBsdf,
  * returning the physical transmitted (or internally reflected) energy fraction without dividing
@@ -462,7 +474,6 @@ ccl_device_inline int reflection_microfacet_sample(KernelGlobals kg,
   float cos_HO = 0.0f;
   const FresnelCoeff coeff = microfacet_fresnel(kg, bsdf, cos_HI, &cos_HO);
   const Spectrum reflectance = coeff.reflectance;
-  const Spectrum transmittance = coeff.transmittance;
   if (is_zero(reflectance)) {
     return LABEL_NONE;
   }
@@ -492,75 +503,6 @@ ccl_device_inline int reflection_microfacet_sample(KernelGlobals kg,
   *r_avg_roughness_sq = alpha_x * alpha_y;
 
   return LABEL_REFLECT | (m_singular ? LABEL_SINGULAR : LABEL_GLOSSY);
-}
-
-ccl_device_inline void film_write_reflection_passes_surface(
-    KernelGlobals kg,
-    ConstIntegratorState state,
-    const ccl_private ShaderData *sd,
-    ccl_global float *ccl_restrict render_buffer)
-{
-#ifdef __PASSES__
-  const int flag = kernel_data.film.reflection_pass_flag;
-  if (!flag) {
-    return;
-  }
-
-  ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
-
-  if (flag & PASSMASK(REFLECTION_ALBEDO)) {
-    Spectrum albedo = zero_spectrum();
-    float roughness = 0.0f;
-    float metallic = 0.0f;
-    surface_shader_refraction_pbr(kg, sd, &albedo, &roughness, &metallic);
-    film_write_pass_spectrum(buffer + kernel_data.film.pass_reflection_albedo, albedo);
-  }
-  if (flag & PASSMASK(REFLECTION_NORMAL)) {
-    const float3 normal = surface_shader_average_normal(sd);
-    film_write_pass_float3(buffer + kernel_data.film.pass_reflection_normal, normal);
-  }
-  if (flag & PASSMASK(REFLECTION_DEPTH)) {
-    const float depth = fmaxf(INTEGRATOR_STATE(state, path, refraction_depth), 0.0f);
-    film_write_pass_float(buffer + kernel_data.film.pass_reflection_depth, depth);
-  }
-  if (flag & PASSMASK(REFLECTION_EMISSION)) {
-    const Spectrum emission = max(surface_shader_emission(sd), zero_spectrum());
-    film_write_pass_spectrum(buffer + kernel_data.film.pass_reflection_emission, emission);
-  }
-  if (flag & PASSMASK(REFLECTION_THROUGHPUT)) {
-    const Spectrum throughput = saturate(INTEGRATOR_STATE(state, path, throughput));
-    film_write_pass_spectrum(buffer + kernel_data.film.pass_reflection_throughput, throughput);
-  }
-  if (flag & PASSMASK(REFLECTION_DIRECTION)) {
-    const float3 direction = safe_normalize(INTEGRATOR_STATE(state, ray, D));
-    film_write_pass_float3(buffer + kernel_data.film.pass_reflection_direction, direction);
-  }
-  if (flag & PASSMASK(REFLECTION_MASK)) {
-    film_write_pass_float(buffer + kernel_data.film.pass_reflection_mask, 1.0f);
-  }
-#endif
-}
-
-ccl_device_inline void film_write_reflection_passes_background(
-    KernelGlobals kg, ConstIntegratorState state, ccl_global float *ccl_restrict render_buffer)
-{
-#ifdef __PASSES__
-  const int flag = kernel_data.film.reflection_pass_flag;
-  if (!flag) {
-    return;
-  }
-
-  ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
-
-  if (flag & PASSMASK(REFLECTION_THROUGHPUT)) {
-    const Spectrum throughput = saturate(INTEGRATOR_STATE(state, path, throughput));
-    film_write_pass_spectrum(buffer + kernel_data.film.pass_reflection_throughput, throughput);
-  }
-  if (flag & PASSMASK(REFLECTION_DIRECTION)) {
-    const float3 direction = safe_normalize(INTEGRATOR_STATE(state, ray, D));
-    film_write_pass_float3(buffer + kernel_data.film.pass_reflection_direction, direction);
-  }
-#endif
 }
 
 CCL_NAMESPACE_END

@@ -254,12 +254,12 @@ ccl_device void integrator_shade_background(KernelGlobals kg,
   PROFILING_INIT(kg, PROFILING_SHADE_LIGHT_SETUP);
 
   if (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) {
-    film_write_refraction_passes_background(kg, state, render_buffer);
+    film_write_auxiliary_ray<false>(kg, state, render_buffer);
     integrator_path_terminate(kg, state, render_buffer, DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
     return;
   }
   if (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFLECTION_PASS) {
-    film_write_reflection_passes_background(kg, state, render_buffer);
+    film_write_auxiliary_ray<true>(kg, state, render_buffer);
     integrator_path_terminate(kg, state, render_buffer, DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
     return;
   }

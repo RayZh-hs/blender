@@ -246,7 +246,13 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
 
   /* Copy state from main path to shadow path. */
   const Spectrum unlit_throughput = INTEGRATOR_STATE(state, path, throughput);
-  const Spectrum throughput = unlit_throughput * bsdf_spectrum;
+  /* Keep the existing Direct pass local. Carry the unclipped optical weight on
+   * the same shadow ray for the joint estimator, including partial occlusion. */
+  const bool auxiliary = (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_AUX_PASS) != 0;
+  const Spectrum throughput = auxiliary ? bsdf_spectrum : unlit_throughput * bsdf_spectrum;
+  if (auxiliary && (kernel_data.kernel_features & KERNEL_FEATURE_AUX_TRANSPORT)) {
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, unshadowed_throughput) = unlit_throughput;
+  }
 
   if (!(kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_TREE)) {
     INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, bsdf_eval_average) = average(bsdf_spectrum);
@@ -1048,12 +1054,14 @@ ccl_device int integrate_refraction_surface(KernelGlobals kg,
   if (!surface_shader_has_refraction_or_transparency(sd)) {
     /* Hit an opaque hidden surface: write refraction passes, trace shadowed direct light, terminate. */
     if (bounce > 0) {
-      film_write_refraction_passes_surface(kg, state, sd, render_buffer);
+      film_write_auxiliary_surface<false>(kg, state, sd, render_buffer);
 #ifdef __PASSES__
-      if (kernel_data.film.pass_refraction_direct != PASS_UNUSED) {
+      if (kernel_data.film.pass_refraction_direct != PASS_UNUSED ||
+          kernel_data.film.pass_refraction_diffuse_direct != PASS_UNUSED ||
+          kernel_data.film.pass_refraction_glossy_direct != PASS_UNUSED ||
+          kernel_data.film.pass_refraction_transport != PASS_UNUSED) {
         RNGState rng_state;
         path_state_rng_load(state, &rng_state);
-        INTEGRATOR_STATE_WRITE(state, path, throughput) = one_spectrum();
         INTEGRATOR_STATE_WRITE(state, path, bounce) = 0;
         integrate_surface_direct_light<node_feature_mask>(kg, state, sd, &rng_state);
       }
@@ -1276,12 +1284,14 @@ ccl_device int integrate_reflection_surface(KernelGlobals kg,
     return LABEL_TRANSMIT | LABEL_TRANSPARENT;
   }
 
-  film_write_reflection_passes_surface(kg, state, sd, render_buffer);
+  film_write_auxiliary_surface<true>(kg, state, sd, render_buffer);
 #ifdef __PASSES__
-  if (kernel_data.film.pass_reflection_direct != PASS_UNUSED) {
+  if (kernel_data.film.pass_reflection_direct != PASS_UNUSED ||
+      kernel_data.film.pass_reflection_diffuse_direct != PASS_UNUSED ||
+      kernel_data.film.pass_reflection_glossy_direct != PASS_UNUSED ||
+      kernel_data.film.pass_reflection_transport != PASS_UNUSED) {
     RNGState rng_state;
     path_state_rng_load(state, &rng_state);
-    INTEGRATOR_STATE_WRITE(state, path, throughput) = one_spectrum();
     INTEGRATOR_STATE_WRITE(state, path, bounce) = 0;
     integrate_surface_direct_light<node_feature_mask>(kg, state, sd, &rng_state);
   }
@@ -1336,6 +1346,8 @@ ccl_device int integrate_surface(KernelGlobals kg,
 #ifdef __SPECTRAL__
     if (sd.runtime_flag & SR_BSDF_HAS_DISPERSION) {
       update_path_throughput_for_dispersion(kg, state, sd.rand_wavelength);
+      /* Preserve PATH_RAY_SPECTRAL when the auxiliary splits write the flags back. */
+      path_flag = INTEGRATOR_STATE(state, path, flag);
     }
 #endif
 

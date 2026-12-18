@@ -221,6 +221,13 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_guiding_probability = PASS_UNUSED;
   kfilm->pass_guiding_avg_roughness = PASS_UNUSED;
 
+  kfilm->use_sdpb = 0;
+#define SDPB_INIT(id, label) \
+  kfilm->pass_sdpb_##id = PASS_UNUSED; \
+  kfilm->pass_sdpb_r_##id = PASS_UNUSED; \
+  kfilm->pass_sdpb_l_##id = PASS_UNUSED;
+  SDPB_FIELDS(SDPB_INIT)
+#undef SDPB_INIT
   kfilm->pass_refraction_albedo = PASS_UNUSED;
   kfilm->pass_refraction_normal = PASS_UNUSED;
   kfilm->pass_refraction_depth = PASS_UNUSED;
@@ -239,6 +246,31 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_reflection_direct = PASS_UNUSED;
   kfilm->pass_reflection_throughput = PASS_UNUSED;
   kfilm->pass_reflection_direction = PASS_UNUSED;
+  kfilm->pass_refraction_geo_normal = PASS_UNUSED;
+  kfilm->pass_refraction_optics = PASS_UNUSED;
+  kfilm->pass_refraction_alpha = PASS_UNUSED;
+  kfilm->pass_refraction_bsdf = PASS_UNUSED;
+  kfilm->pass_refraction_anisotropic = PASS_UNUSED;
+  kfilm->pass_refraction_diffuse_color = PASS_UNUSED;
+  kfilm->pass_refraction_glossy_color = PASS_UNUSED;
+  kfilm->pass_refraction_transmission_color = PASS_UNUSED;
+  kfilm->pass_refraction_diffuse_direct = PASS_UNUSED;
+  kfilm->pass_refraction_glossy_direct = PASS_UNUSED;
+  kfilm->pass_refraction_transport = PASS_UNUSED;
+  kfilm->pass_reflection_roughness = PASS_UNUSED;
+  kfilm->pass_reflection_metallic = PASS_UNUSED;
+  kfilm->pass_reflection_position = PASS_UNUSED;
+  kfilm->pass_reflection_geo_normal = PASS_UNUSED;
+  kfilm->pass_reflection_optics = PASS_UNUSED;
+  kfilm->pass_reflection_alpha = PASS_UNUSED;
+  kfilm->pass_reflection_bsdf = PASS_UNUSED;
+  kfilm->pass_reflection_anisotropic = PASS_UNUSED;
+  kfilm->pass_reflection_diffuse_color = PASS_UNUSED;
+  kfilm->pass_reflection_glossy_color = PASS_UNUSED;
+  kfilm->pass_reflection_transmission_color = PASS_UNUSED;
+  kfilm->pass_reflection_diffuse_direct = PASS_UNUSED;
+  kfilm->pass_reflection_glossy_direct = PASS_UNUSED;
+  kfilm->pass_reflection_transport = PASS_UNUSED;
   kfilm->pass_reflection_mask = PASS_UNUSED;
 
   bool have_cryptomatte = false;
@@ -276,6 +308,21 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         kfilm->pass_stride += pass->get_info().num_components;
         continue;
       }
+    }
+
+    if (pass->get_type() >= PASS_SDPB_specular_tint) {
+      kfilm->use_sdpb = 1;
+      switch (pass->get_type()) {
+#define SDPB_ASSIGN(id, label) \
+        case PASS_SDPB_##id: kfilm->pass_sdpb_##id = kfilm->pass_stride; break; \
+        case PASS_SDPB_R_##id: kfilm->pass_sdpb_r_##id = kfilm->pass_stride; break; \
+        case PASS_SDPB_L_##id: kfilm->pass_sdpb_l_##id = kfilm->pass_stride; break;
+        SDPB_FIELDS(SDPB_ASSIGN)
+#undef SDPB_ASSIGN
+        default: assert(false);
+      }
+      kfilm->pass_stride += pass->get_info().num_components;
+      continue;
     }
 
     const int pass_flag = (1 << (pass->get_type() % 32));
@@ -532,6 +579,81 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         break;
       case PASS_REFLECTION_DIRECTION:
         kfilm->pass_reflection_direction = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_GEO_NORMAL:
+        kfilm->pass_refraction_geo_normal = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_OPTICS:
+        kfilm->pass_refraction_optics = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_ALPHA:
+        kfilm->pass_refraction_alpha = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_BSDF:
+        kfilm->pass_refraction_bsdf = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_ANISOTROPIC:
+        kfilm->pass_refraction_anisotropic = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_DIFFUSE_COLOR:
+        kfilm->pass_refraction_diffuse_color = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_GLOSSY_COLOR:
+        kfilm->pass_refraction_glossy_color = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_TRANSMISSION_COLOR:
+        kfilm->pass_refraction_transmission_color = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_DIFFUSE_DIRECT:
+        kfilm->pass_refraction_diffuse_direct = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_GLOSSY_DIRECT:
+        kfilm->pass_refraction_glossy_direct = kfilm->pass_stride;
+        break;
+      case PASS_REFRACTION_TRANSPORT:
+        kfilm->pass_refraction_transport = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_ROUGHNESS:
+        kfilm->pass_reflection_roughness = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_METALLIC:
+        kfilm->pass_reflection_metallic = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_POSITION:
+        kfilm->pass_reflection_position = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_GEO_NORMAL:
+        kfilm->pass_reflection_geo_normal = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_OPTICS:
+        kfilm->pass_reflection_optics = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_ALPHA:
+        kfilm->pass_reflection_alpha = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_BSDF:
+        kfilm->pass_reflection_bsdf = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_ANISOTROPIC:
+        kfilm->pass_reflection_anisotropic = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_DIFFUSE_COLOR:
+        kfilm->pass_reflection_diffuse_color = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_GLOSSY_COLOR:
+        kfilm->pass_reflection_glossy_color = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_TRANSMISSION_COLOR:
+        kfilm->pass_reflection_transmission_color = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_DIFFUSE_DIRECT:
+        kfilm->pass_reflection_diffuse_direct = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_GLOSSY_DIRECT:
+        kfilm->pass_reflection_glossy_direct = kfilm->pass_stride;
+        break;
+      case PASS_REFLECTION_TRANSPORT:
+        kfilm->pass_reflection_transport = kfilm->pass_stride;
         break;
       case PASS_REFLECTION_MASK:
         kfilm->pass_reflection_mask = kfilm->pass_stride;
@@ -933,6 +1055,15 @@ uint64_t Film::get_kernel_features(const Scene *scene) const
     }
 
     if (pass_type >= PASS_DIFFUSE && pass_type <= PASS_VOLUME_TRANSMIT) {
+      kernel_features |= KERNEL_FEATURE_LIGHT_PASSES;
+    }
+
+    if (pass_type == PASS_REFLECTION_TRANSPORT || pass_type == PASS_REFRACTION_TRANSPORT) {
+      kernel_features |= KERNEL_FEATURE_AUX_TRANSPORT;
+    }
+    if (pass_type == PASS_REFLECTION_DIFFUSE_DIRECT || pass_type == PASS_REFLECTION_GLOSSY_DIRECT ||
+        pass_type == PASS_REFRACTION_DIFFUSE_DIRECT || pass_type == PASS_REFRACTION_GLOSSY_DIRECT)
+    {
       kernel_features |= KERNEL_FEATURE_LIGHT_PASSES;
     }
 

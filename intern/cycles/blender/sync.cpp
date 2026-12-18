@@ -831,6 +831,37 @@ static bool get_known_pass_type(blender::RenderPass &b_pass, PassType &type, Pas
   MAP_PASS("Reflection Direct", PASS_REFLECTION_DIRECT, true);
   MAP_PASS("Reflection Throughput", PASS_REFLECTION_THROUGHPUT, true);
   MAP_PASS("Reflection Direction", PASS_REFLECTION_DIRECTION, true);
+  MAP_PASS("Refraction Geo Normal", PASS_REFRACTION_GEO_NORMAL, true);
+  MAP_PASS("Refraction Optics", PASS_REFRACTION_OPTICS, true);
+  MAP_PASS("Refraction Alpha", PASS_REFRACTION_ALPHA, true);
+  MAP_PASS("Refraction BSDF", PASS_REFRACTION_BSDF, true);
+  MAP_PASS("Refraction Anisotropic", PASS_REFRACTION_ANISOTROPIC, true);
+  MAP_PASS("Refraction Diffuse Color", PASS_REFRACTION_DIFFUSE_COLOR, true);
+  MAP_PASS("Refraction Glossy Color", PASS_REFRACTION_GLOSSY_COLOR, true);
+  MAP_PASS("Refraction Transmission Color", PASS_REFRACTION_TRANSMISSION_COLOR, true);
+  MAP_PASS("Refraction Diffuse Direct", PASS_REFRACTION_DIFFUSE_DIRECT, true);
+  MAP_PASS("Refraction Glossy Direct", PASS_REFRACTION_GLOSSY_DIRECT, true);
+  MAP_PASS("Refraction Transport", PASS_REFRACTION_TRANSPORT, true);
+  MAP_PASS("Reflection Roughness", PASS_REFLECTION_ROUGHNESS, true);
+  MAP_PASS("Reflection Metallic", PASS_REFLECTION_METALLIC, true);
+  MAP_PASS("Reflection Position", PASS_REFLECTION_POSITION, true);
+  MAP_PASS("Reflection Geo Normal", PASS_REFLECTION_GEO_NORMAL, true);
+  MAP_PASS("Reflection Optics", PASS_REFLECTION_OPTICS, true);
+  MAP_PASS("Reflection Alpha", PASS_REFLECTION_ALPHA, true);
+  MAP_PASS("Reflection BSDF", PASS_REFLECTION_BSDF, true);
+  MAP_PASS("Reflection Anisotropic", PASS_REFLECTION_ANISOTROPIC, true);
+  MAP_PASS("Reflection Diffuse Color", PASS_REFLECTION_DIFFUSE_COLOR, true);
+  MAP_PASS("Reflection Glossy Color", PASS_REFLECTION_GLOSSY_COLOR, true);
+  MAP_PASS("Reflection Transmission Color", PASS_REFLECTION_TRANSMISSION_COLOR, true);
+  MAP_PASS("Reflection Diffuse Direct", PASS_REFLECTION_DIFFUSE_DIRECT, true);
+  MAP_PASS("Reflection Glossy Direct", PASS_REFLECTION_GLOSSY_DIRECT, true);
+  MAP_PASS("Reflection Transport", PASS_REFLECTION_TRANSPORT, true);
+#define SDPB_MAP(id, label) \
+  MAP_PASS("SDPB " label, PASS_SDPB_##id, true); \
+  MAP_PASS("Reflection " label, PASS_SDPB_R_##id, true); \
+  MAP_PASS("Refraction " label, PASS_SDPB_L_##id, true);
+  SDPB_FIELDS(SDPB_MAP)
+#undef SDPB_MAP
   MAP_PASS("Reflection Mask", PASS_REFLECTION_MASK, true);
 
   if (string_startswith(name, cryptomatte_prefix)) {

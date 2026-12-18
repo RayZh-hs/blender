@@ -516,18 +516,31 @@ ccl_device_inline void film_write_direct_light(KernelGlobals kg,
   }
 
   /* Auxiliary refraction/reflection direct light passes (never pollute Combined or primary passes). */
-  if (path_flag & PATH_RAY_REFRACTION_PASS) {
+  if (path_flag & PATH_RAY_AUX_PASS) {
 #ifdef __PASSES__
-    if (kernel_data.film.pass_refraction_direct != PASS_UNUSED) {
-      film_write_pass_spectrum(buffer + kernel_data.film.pass_refraction_direct, contribution);
+    const bool reflection = (path_flag & PATH_RAY_REFLECTION_PASS) != 0;
+    const int direct = reflection ? kernel_data.film.pass_reflection_direct :
+                                    kernel_data.film.pass_refraction_direct;
+    const int diffuse = reflection ? kernel_data.film.pass_reflection_diffuse_direct :
+                                     kernel_data.film.pass_refraction_diffuse_direct;
+    const int glossy = reflection ? kernel_data.film.pass_reflection_glossy_direct :
+                                    kernel_data.film.pass_refraction_glossy_direct;
+    const int transport = reflection ? kernel_data.film.pass_reflection_transport :
+                                       kernel_data.film.pass_refraction_transport;
+    if (direct != PASS_UNUSED) {
+      film_write_pass_spectrum(buffer + direct, contribution);
     }
-#endif
-    return;
-  }
-  if (path_flag & PATH_RAY_REFLECTION_PASS) {
-#ifdef __PASSES__
-    if (kernel_data.film.pass_reflection_direct != PASS_UNUSED) {
-      film_write_pass_spectrum(buffer + kernel_data.film.pass_reflection_direct, contribution);
+    if (diffuse != PASS_UNUSED) {
+      const Spectrum weight = INTEGRATOR_STATE(state, shadow_path, pass_diffuse_weight);
+      film_write_pass_spectrum(buffer + diffuse, weight * contribution);
+    }
+    if (glossy != PASS_UNUSED) {
+      const Spectrum weight = INTEGRATOR_STATE(state, shadow_path, pass_glossy_weight);
+      film_write_pass_spectrum(buffer + glossy, weight * contribution);
+    }
+    if (transport != PASS_UNUSED) {
+      const Spectrum beta = INTEGRATOR_STATE(state, shadow_path, unshadowed_throughput);
+      film_write_pass_spectrum(buffer + transport, beta * contribution);
     }
 #endif
     return;

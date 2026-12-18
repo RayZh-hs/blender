@@ -22,6 +22,9 @@
 
 #include "RE_engine.h"
 
+#include "RNA_prototypes.hh"
+#include "RNA_access.hh"
+
 #include "blender/device.h"
 #include "blender/session.h"
 #include "blender/sync.h"
@@ -454,9 +457,16 @@ void inject_pbr_aovs_into_shader(Scene *scene, Shader *shader, bool is_default_s
   shader->tag_update(scene);
 }
 
-std::vector<PassRequest> build_pass2path_requests()
+bool use_sdpb(blender::Scene *scene, blender::ViewLayer *layer)
 {
-  return {
+  blender::PointerRNA ptr = RNA_pointer_create_id_subdata(scene->id, blender::RNA_ViewLayer, layer);
+  blender::PointerRNA cycles = RNA_pointer_get(&ptr, "cycles");
+  return RNA_boolean_get(&cycles, "use_pass_sdpb");
+}
+
+std::vector<PassRequest> build_pass2path_requests(const bool sdpb)
+{
+  std::vector<PassRequest> requests = {
       {"Combined", PASS_COMBINED, 4},
       {"Depth", PASS_DEPTH, 1},
       {"Normal", PASS_NORMAL, 3},
@@ -504,6 +514,47 @@ std::vector<PassRequest> build_pass2path_requests()
       {"ShadingNormal", PASS_AOV_COLOR, 3},
       {"GeometricNormal", PASS_AOV_COLOR, 3},
   };
+  if (sdpb) {
+    requests.insert(requests.end(), {
+      {"Diffuse Color", PASS_DIFFUSE_COLOR, 3},
+      {"Glossy Color", PASS_GLOSSY_COLOR, 3},
+      {"Transmission Color", PASS_TRANSMISSION_COLOR, 3},
+      {"Transmission Direct", PASS_TRANSMISSION_DIRECT, 3},
+      {"Emission", PASS_EMISSION, 3},
+      {"Refraction Geo Normal", PASS_REFRACTION_GEO_NORMAL, 3},
+      {"Refraction Optics", PASS_REFRACTION_OPTICS, 3},
+      {"Refraction Alpha", PASS_REFRACTION_ALPHA, 1},
+      {"Refraction BSDF", PASS_REFRACTION_BSDF, 3},
+      {"Refraction Anisotropic", PASS_REFRACTION_ANISOTROPIC, 1},
+      {"Refraction Diffuse Color", PASS_REFRACTION_DIFFUSE_COLOR, 3},
+      {"Refraction Glossy Color", PASS_REFRACTION_GLOSSY_COLOR, 3},
+      {"Refraction Transmission Color", PASS_REFRACTION_TRANSMISSION_COLOR, 3},
+      {"Refraction Diffuse Direct", PASS_REFRACTION_DIFFUSE_DIRECT, 3},
+      {"Refraction Glossy Direct", PASS_REFRACTION_GLOSSY_DIRECT, 3},
+      {"Refraction Transport", PASS_REFRACTION_TRANSPORT, 3},
+      {"Reflection Roughness", PASS_REFLECTION_ROUGHNESS, 1},
+      {"Reflection Metallic", PASS_REFLECTION_METALLIC, 1},
+      {"Reflection Position", PASS_REFLECTION_POSITION, 3},
+      {"Reflection Geo Normal", PASS_REFLECTION_GEO_NORMAL, 3},
+      {"Reflection Optics", PASS_REFLECTION_OPTICS, 3},
+      {"Reflection Alpha", PASS_REFLECTION_ALPHA, 1},
+      {"Reflection BSDF", PASS_REFLECTION_BSDF, 3},
+      {"Reflection Anisotropic", PASS_REFLECTION_ANISOTROPIC, 1},
+      {"Reflection Diffuse Color", PASS_REFLECTION_DIFFUSE_COLOR, 3},
+      {"Reflection Glossy Color", PASS_REFLECTION_GLOSSY_COLOR, 3},
+      {"Reflection Transmission Color", PASS_REFLECTION_TRANSMISSION_COLOR, 3},
+      {"Reflection Diffuse Direct", PASS_REFLECTION_DIFFUSE_DIRECT, 3},
+      {"Reflection Glossy Direct", PASS_REFLECTION_GLOSSY_DIRECT, 3},
+      {"Reflection Transport", PASS_REFLECTION_TRANSPORT, 3},
+#define SDPB_REQUEST(id, label) \
+      {"SDPB " label, PASS_SDPB_##id, 3}, \
+      {"Reflection " label, PASS_SDPB_R_##id, 3}, \
+      {"Refraction " label, PASS_SDPB_L_##id, 3},
+      SDPB_FIELDS(SDPB_REQUEST)
+#undef SDPB_REQUEST
+    });
+  }
+  return requests;
 }
 
 void set_scene_passes(Scene *scene, const std::vector<PassRequest> &requests)
@@ -688,7 +739,7 @@ PyObject *pass2path_capture_py(PyObject * /*self*/, PyObject *args)
     }
 
     /* Configure all Pass2Path passes (G-buffer + direct light + v6 traced + 17 PBR AOVs). */
-    const std::vector<PassRequest> pass_requests = build_pass2path_requests();
+    const std::vector<PassRequest> pass_requests = build_pass2path_requests(use_sdpb(b_scene, b_view_layer));
     set_scene_passes(scene, pass_requests);
 
     /* Override integrator to 0-bounce G-buffer + direct light + v6 auxiliary traces. */
@@ -1040,7 +1091,8 @@ struct Pass2PathViewportSession {
   unique_ptr<BlenderSync> sync;
   SessionParams base_session_params;
   SceneParams base_scene_params;
-  std::vector<PassRequest> pass_requests = build_pass2path_requests();
+  bool sdpb = false;
+  std::vector<PassRequest> pass_requests;
 
   const blender::UserDef *bound_userpref = nullptr;
   const blender::Main *bound_data = nullptr;
@@ -1322,7 +1374,8 @@ PyObject *pass2path_vp_capture_py(PyObject * /*self*/, PyObject *args)
         *b_userpref, *b_data, *b_scene, false, false);
     scene_params.background = false;
 
-    const bool ptrs_changed = (vp->bound_userpref != b_userpref || vp->bound_data != b_data ||
+    const bool sdpb = use_sdpb(b_scene, b_view_layer);
+    const bool ptrs_changed = (vp->sdpb != sdpb || vp->bound_userpref != b_userpref || vp->bound_data != b_data ||
                                vp->bound_scene != b_scene);
     const bool params_changed =
         (!vp->initialized || vp->session == nullptr || vp->sync == nullptr || ptrs_changed ||
@@ -1331,6 +1384,8 @@ PyObject *pass2path_vp_capture_py(PyObject * /*self*/, PyObject *args)
 
     if (params_changed) {
       vp->reset_session();
+      vp->sdpb = sdpb;
+      vp->pass_requests = build_pass2path_requests(sdpb);
       vp->base_session_params = session_params;
       vp->base_scene_params = scene_params;
       vp->session = make_unique<Session>(session_params, scene_params);
@@ -1872,7 +1927,7 @@ PyObject *pass2path_passes_async_start_py(PyObject * /*self*/, PyObject *args)
       inject_pbr_aovs_into_shader(scene, shader, shader == scene->default_surface);
     }
 
-    const std::vector<PassRequest> pass_requests = build_pass2path_requests();
+    const std::vector<PassRequest> pass_requests = build_pass2path_requests(use_sdpb(b_scene, b_view_layer));
     set_scene_passes(scene, pass_requests);
 
     int dummy_refr = -1;

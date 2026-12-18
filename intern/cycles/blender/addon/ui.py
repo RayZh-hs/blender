@@ -1187,6 +1187,7 @@ class CYCLES_RENDER_PT_passes_refraction(CyclesButtonsPanel, Panel):
 
         col = layout.column(align=True)
         col.prop(cscene, "refraction_samples", text="Refraction Samples")
+        col.prop(cycles_view_layer, "use_pass_sdpb")
         col.prop(cycles_view_layer, "refraction_samples", text="Layer Override")
 
         col = layout.column(heading="Surface", align=True)

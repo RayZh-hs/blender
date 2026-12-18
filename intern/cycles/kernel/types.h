@@ -385,6 +385,23 @@ enum ClosureLabel {
 #define PASSMASK(pass) (1 << ((PASS_NAME_JOIN(PASS, pass)) % 32))
 
 // NOTE: Keep in sync with `Pass::get_type_enum()`.
+/* RGB triples, always evaluated on a single shader sample before film reduction.
+ * Keep the three film layouts in lockstep. No new ray or shader graph evaluation. */
+#define SDPB_FIELDS(X) \
+  X(specular_tint, "Specular Tint") \
+  X(coat_tint, "Coat Tint") \
+  X(coat_normal, "Coat Normal") \
+  X(sheen, "Sheen") \
+  X(tangent, "Tangent") \
+  X(radius, "SSS Radius") \
+  X(subsurface, "SSS Parameters") \
+  X(method, "SSS Method") \
+  X(film, "Film") \
+  X(layers, "Layers") \
+  X(modes, "Modes") \
+  X(source, "Source") \
+  X(normal, "Input Normal")
+
 enum PassType {
   PASS_NONE = 0,
 
@@ -483,9 +500,20 @@ enum PassType {
   PASS_REFRACTION_EMISSION,
   PASS_REFRACTION_DIRECT,
   PASS_REFRACTION_POSITION,
+  PASS_REFRACTION_GEO_NORMAL,
+  PASS_REFRACTION_OPTICS,
+  PASS_REFRACTION_ALPHA,
+  PASS_REFRACTION_BSDF,
+  PASS_REFRACTION_ANISOTROPIC,
+  PASS_REFRACTION_DIFFUSE_COLOR,
+  PASS_REFRACTION_GLOSSY_COLOR,
+  PASS_REFRACTION_TRANSMISSION_COLOR,
+  PASS_REFRACTION_DIFFUSE_DIRECT,
+  PASS_REFRACTION_GLOSSY_DIRECT,
   PASS_REFRACTION_THROUGHPUT,
   PASS_REFRACTION_DIRECTION,
   PASS_REFRACTION_MASK,
+  PASS_REFRACTION_TRANSPORT,
   PASS_CATEGORY_REFRACTION_END = 159,
 
   /* 1-bounce Reflection passes (mirrors, metals, glossy surfaces, and glass front-Fresnel). */
@@ -494,19 +522,44 @@ enum PassType {
   PASS_REFLECTION_DEPTH,
   PASS_REFLECTION_EMISSION,
   PASS_REFLECTION_DIRECT,
+  PASS_REFLECTION_ROUGHNESS,
+  PASS_REFLECTION_METALLIC,
+  PASS_REFLECTION_POSITION,
+  PASS_REFLECTION_GEO_NORMAL,
+  PASS_REFLECTION_OPTICS,
+  PASS_REFLECTION_ALPHA,
+  PASS_REFLECTION_BSDF,
+  PASS_REFLECTION_ANISOTROPIC,
+  PASS_REFLECTION_DIFFUSE_COLOR,
+  PASS_REFLECTION_GLOSSY_COLOR,
+  PASS_REFLECTION_TRANSMISSION_COLOR,
+  PASS_REFLECTION_DIFFUSE_DIRECT,
+  PASS_REFLECTION_GLOSSY_DIRECT,
   PASS_REFLECTION_THROUGHPUT,
   PASS_REFLECTION_DIRECTION,
   PASS_REFLECTION_MASK,
+  PASS_REFLECTION_TRANSPORT,
   PASS_CATEGORY_REFLECTION_END = 191,
 
   PASS_DENOISING_PREVIOUS,
 
+  /* Extended descriptors have independent offsets, outside the legacy 32-bit masks. */
+#define SDPB_CAMERA(id, label) PASS_SDPB_##id,
+#define SDPB_REFLECTION(id, label) PASS_SDPB_R_##id,
+#define SDPB_REFRACTION(id, label) PASS_SDPB_L_##id,
+  SDPB_FIELDS(SDPB_CAMERA)
+  SDPB_FIELDS(SDPB_REFLECTION)
+  SDPB_FIELDS(SDPB_REFRACTION)
+#undef SDPB_CAMERA
+#undef SDPB_REFLECTION
+#undef SDPB_REFRACTION
   PASS_NUM,
 };
 
 ccl_device_inline bool is_refraction_pass(const PassType type)
 {
-  return (type >= PASS_REFRACTION_ALBEDO && type <= PASS_CATEGORY_REFRACTION_END);
+  return (type >= PASS_REFRACTION_ALBEDO && type <= PASS_CATEGORY_REFRACTION_END) ||
+         (type >= PASS_SDPB_L_specular_tint && type <= PASS_SDPB_L_normal);
 }
 
 /* Hidden-surface refraction passes written only when the refracted ray hits an opaque surface
@@ -514,17 +567,20 @@ ccl_device_inline bool is_refraction_pass(const PassType type)
  * actual hit count stored in PASS_REFRACTION_MASK rather than total RSPP. */
 ccl_device_inline bool is_refraction_surface_pass(const PassType type)
 {
-  return (type >= PASS_REFRACTION_ALBEDO && type <= PASS_REFRACTION_POSITION);
+  return (type >= PASS_REFRACTION_ALBEDO && type <= PASS_REFRACTION_GLOSSY_DIRECT) ||
+         (type >= PASS_SDPB_L_specular_tint && type <= PASS_SDPB_L_normal);
 }
 
 ccl_device_inline bool is_reflection_pass(const PassType type)
 {
-  return (type >= PASS_REFLECTION_ALBEDO && type <= PASS_CATEGORY_REFLECTION_END);
+  return (type >= PASS_REFLECTION_ALBEDO && type <= PASS_CATEGORY_REFLECTION_END) ||
+         (type >= PASS_SDPB_R_specular_tint && type <= PASS_SDPB_R_normal);
 }
 
 ccl_device_inline bool is_reflection_surface_pass(const PassType type)
 {
-  return (type >= PASS_REFLECTION_ALBEDO && type <= PASS_REFLECTION_DIRECT);
+  return (type >= PASS_REFLECTION_ALBEDO && type <= PASS_REFLECTION_GLOSSY_DIRECT) ||
+         (type >= PASS_SDPB_R_specular_tint && type <= PASS_SDPB_R_normal);
 }
 
 ccl_device_inline uint film_refraction_sample_count(const uint num_samples,
@@ -1222,6 +1278,17 @@ struct ccl_align(SHADER_DATA_ALIGNMENT) ShaderData {
   float closure_pbr_roughness;
   float closure_pbr_metallic;
   float closure_pbr_weight;
+  /* Weighted offsets from the shared defaults for closures without these sockets. */
+  float3 closure_pbr_optics;
+  float3 closure_pbr_bsdf;
+  float closure_pbr_anisotropic;
+  float closure_pbr_alpha;
+
+  struct {
+#define SDPB_VALUE(id, label) float3 id;
+    SDPB_FIELDS(SDPB_VALUE)
+#undef SDPB_VALUE
+  } sdpb;
 
   /* At the end so we can adjust size in ShaderDataTinyStorage. */
   struct ShaderClosure closure[MAX_CLOSURE];

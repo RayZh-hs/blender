@@ -155,4 +155,27 @@ ccl_device_inline float3 kernel_read_pass_rgbe(const ccl_global float *ccl_restr
   return rgbe_to_rgb(RGBE(*buffer));
 }
 
+/* Camera and both auxiliary hits use exactly the same evaluated socket groups.
+ * Only write after a successful shader evaluation, never on texture-cache retry. */
+template<int branch>
+ccl_device_inline void film_write_principled_inputs(KernelGlobals kg,
+                                                   const ccl_private ShaderData *sd,
+                                                   ccl_global float *buffer)
+{
+  if (!kernel_data.film.use_sdpb) {
+    return;
+  }
+#define SDPB_STORE(id, label) \
+  { \
+    const int offset = branch == 0 ? kernel_data.film.pass_sdpb_##id : \
+                       branch == 1 ? kernel_data.film.pass_sdpb_r_##id : \
+                                     kernel_data.film.pass_sdpb_l_##id; \
+    if (offset != PASS_UNUSED) { \
+      film_write_pass_float3(buffer + offset, sd->sdpb.id); \
+    } \
+  }
+  SDPB_FIELDS(SDPB_STORE)
+#undef SDPB_STORE
+}
+
 CCL_NAMESPACE_END

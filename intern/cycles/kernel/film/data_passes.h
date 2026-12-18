@@ -50,6 +50,7 @@ ccl_device_inline void film_write_data_passes(KernelGlobals kg,
   ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
 
   if (!(path_flag & PATH_RAY_SINGLE_PASS_DONE)) {
+    film_write_principled_inputs<0>(kg, sd, buffer);
     if (INTEGRATOR_STATE(state, path, sample) == 0) {
       if (flag & PASSMASK(DEPTH)) {
         const float depth = camera_z_depth(kg, sd->P);

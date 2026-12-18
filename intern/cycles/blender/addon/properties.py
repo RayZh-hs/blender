@@ -1796,7 +1796,16 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         update=update_render_passes,
     )
 
+    # Expose one opt-in switch for the additional endpoint descriptors.
+    use_pass_sdpb: BoolProperty(
+        name="SDPB",
+        description="Output matching material, geometry, lobe and joint transport passes for both auxiliary hits",
+        default=False,
+        update=update_render_passes,
+    )
+
     _refraction_pass_props = (
+        ("use_pass_sdpb", "SDPB", "Output matching auxiliary surface passes"),
         ("use_pass_refraction_albedo", "Refraction Albedo", "Deliver 1-time refraction albedo pass"),
         ("use_pass_refraction_normal", "Refraction Normal", "Deliver 1-time refraction normal pass"),
         ("use_pass_refraction_depth", "Refraction Depth", "Deliver 1-time refraction depth pass"),

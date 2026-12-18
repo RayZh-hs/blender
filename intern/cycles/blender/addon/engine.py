@@ -185,6 +185,7 @@ def list_render_passes(scene, srl):
     from bpy.app.translations import pgettext_n as n_
 
     crl = srl.cycles
+    sdpb = crl.use_pass_sdpb
 
     # Combined pass.
     yield ("Combined", "RGBA", 'COLOR')
@@ -193,56 +194,72 @@ def list_render_passes(scene, srl):
     # autopep8: off
 
     # Data passes.
-    if srl.use_pass_z:                     yield (n_("Depth"),           "Z",    'VALUE')
+    if sdpb or srl.use_pass_z:                     yield (n_("Depth"),           "Z",    'VALUE')
     if srl.use_pass_mist:                  yield (n_("Mist"),            "Z",    'VALUE')
-    if srl.use_pass_position:              yield (n_("Position"),        "XYZ",  'VECTOR')
-    if srl.use_pass_normal:                yield (n_("Normal"),          "XYZ",  'VECTOR')
+    if sdpb or srl.use_pass_position:              yield (n_("Position"),        "XYZ",  'VECTOR')
+    if sdpb or srl.use_pass_normal:                yield (n_("Normal"),          "XYZ",  'VECTOR')
     if srl.use_pass_vector:                yield (n_("Vector"),          "XYZW", 'VECTOR')
     if srl.use_pass_uv:                    yield (n_("UV"),              "UVA",  'VECTOR')
     if srl.use_pass_object_index:          yield (n_("Object Index"),    "X",    'VALUE')
     if srl.use_pass_material_index:        yield (n_("Material Index"),  "X",    'VALUE')
 
     # Light passes.
-    if srl.use_pass_diffuse_direct:        yield (n_("Diffuse Direct"),        "RGB",  'COLOR')
+    if sdpb or srl.use_pass_diffuse_direct:        yield (n_("Diffuse Direct"),        "RGB",  'COLOR')
     if srl.use_pass_diffuse_indirect:      yield (n_("Diffuse Indirect"),      "RGB",  'COLOR')
-    if srl.use_pass_diffuse_color:         yield (n_("Diffuse Color"),         "RGB",  'COLOR')
-    if srl.use_pass_glossy_direct:         yield (n_("Glossy Direct"),         "RGB",  'COLOR')
+    if sdpb or srl.use_pass_diffuse_color:         yield (n_("Diffuse Color"),         "RGB",  'COLOR')
+    if sdpb or srl.use_pass_glossy_direct:         yield (n_("Glossy Direct"),         "RGB",  'COLOR')
     if srl.use_pass_glossy_indirect:       yield (n_("Glossy Indirect"),       "RGB",  'COLOR')
-    if srl.use_pass_glossy_color:          yield (n_("Glossy Color"),          "RGB",  'COLOR')
-    if srl.use_pass_transmission_direct:   yield (n_("Transmission Direct"),   "RGB",  'COLOR')
+    if sdpb or srl.use_pass_glossy_color:          yield (n_("Glossy Color"),          "RGB",  'COLOR')
+    if sdpb or srl.use_pass_transmission_direct:   yield (n_("Transmission Direct"),   "RGB",  'COLOR')
     if srl.use_pass_transmission_indirect: yield (n_("Transmission Indirect"), "RGB",  'COLOR')
-    if srl.use_pass_transmission_color:    yield (n_("Transmission Color"),    "RGB",  'COLOR')
+    if sdpb or srl.use_pass_transmission_color:    yield (n_("Transmission Color"),    "RGB",  'COLOR')
     if crl.use_pass_volume_direct:         yield (n_("Volume Direct"),         "RGB",  'COLOR')
     if crl.use_pass_volume_indirect:       yield (n_("Volume Indirect"),       "RGB",  'COLOR')
     if crl.use_pass_volume_scatter:        yield (n_("Volume Scatter"),        "RGB",  'COLOR')
     if crl.use_pass_volume_transmit:       yield (n_("Volume Transmit"),       "RGB",  'COLOR')
     if crl.use_pass_volume_majorant:       yield (n_("Volume Majorant"),       "Z",    'VALUE')
-    if srl.use_pass_emit:                  yield (n_("Emission"),              "RGB",  'COLOR')
+    if sdpb or srl.use_pass_emit:                  yield (n_("Emission"),              "RGB",  'COLOR')
     if srl.use_pass_environment:           yield (n_("Environment"),           "RGB",  'COLOR')
-    if srl.use_pass_ambient_occlusion:     yield (n_("Ambient Occlusion"),     "RGB",  'COLOR')
+    if sdpb or srl.use_pass_ambient_occlusion:     yield (n_("Ambient Occlusion"),     "RGB",  'COLOR')
     if crl.use_pass_shadow_catcher:        yield (n_("Shadow Catcher"),        "RGB",  'COLOR')
 
     # Refraction passes (Pass2Path 1-time refraction modalities).
-    if crl.use_pass_refraction_albedo:     yield (n_("Refraction Albedo"),     "RGB",  'COLOR')
-    if crl.use_pass_refraction_normal:     yield (n_("Refraction Normal"),     "XYZ",  'VECTOR')
-    if crl.use_pass_refraction_depth:      yield (n_("Refraction Depth"),      "Z",    'VALUE')
-    if crl.use_pass_refraction_roughness:  yield (n_("Refraction Roughness"),  "X",    'VALUE')
-    if crl.use_pass_refraction_metallic:   yield (n_("Refraction Metallic"),   "X",    'VALUE')
-    if crl.use_pass_refraction_emission:   yield (n_("Refraction Emission"),   "RGB",  'COLOR')
-    if crl.use_pass_refraction_direct:     yield (n_("Refraction Direct"),     "RGB",  'COLOR')
-    if crl.use_pass_refraction_position:   yield (n_("Refraction Position"),   "XYZ",  'VECTOR')
-    if crl.use_pass_refraction_throughput: yield (n_("Refraction Throughput"), "RGB",  'COLOR')
-    if crl.use_pass_refraction_direction:  yield (n_("Refraction Direction"),  "XYZ",  'VECTOR')
-    if crl.use_pass_refraction_mask:       yield (n_("Refraction Mask"),       "X",    'VALUE')
+    if sdpb or crl.use_pass_refraction_albedo:     yield (n_("Refraction Albedo"),     "RGB",  'COLOR')
+    if sdpb or crl.use_pass_refraction_normal:     yield (n_("Refraction Normal"),     "XYZ",  'VECTOR')
+    if sdpb or crl.use_pass_refraction_depth:      yield (n_("Refraction Depth"),      "Z",    'VALUE')
+    if sdpb or crl.use_pass_refraction_roughness:  yield (n_("Refraction Roughness"),  "X",    'VALUE')
+    if sdpb or crl.use_pass_refraction_metallic:   yield (n_("Refraction Metallic"),   "X",    'VALUE')
+    if sdpb or crl.use_pass_refraction_emission:   yield (n_("Refraction Emission"),   "RGB",  'COLOR')
+    if sdpb or crl.use_pass_refraction_direct:     yield (n_("Refraction Direct"),     "RGB",  'COLOR')
+    if sdpb or crl.use_pass_refraction_position:   yield (n_("Refraction Position"),   "XYZ",  'VECTOR')
+    if sdpb or crl.use_pass_refraction_throughput: yield (n_("Refraction Throughput"), "RGB",  'COLOR')
+    if sdpb or crl.use_pass_refraction_direction:  yield (n_("Refraction Direction"),  "XYZ",  'VECTOR')
+    if sdpb or crl.use_pass_refraction_mask:       yield (n_("Refraction Mask"),       "X",    'VALUE')
     # 1-bounce Reflection passes (Pass2Path v6).
-    if crl.use_pass_reflection_albedo:     yield (n_("Reflection Albedo"),     "RGB",  'COLOR')
-    if crl.use_pass_reflection_normal:     yield (n_("Reflection Normal"),     "XYZ",  'VECTOR')
-    if crl.use_pass_reflection_depth:      yield (n_("Reflection Depth"),      "Z",    'VALUE')
-    if crl.use_pass_reflection_emission:   yield (n_("Reflection Emission"),   "RGB",  'COLOR')
-    if crl.use_pass_reflection_direct:     yield (n_("Reflection Direct"),     "RGB",  'COLOR')
-    if crl.use_pass_reflection_throughput: yield (n_("Reflection Throughput"), "RGB",  'COLOR')
-    if crl.use_pass_reflection_direction:  yield (n_("Reflection Direction"),  "XYZ",  'VECTOR')
-    if crl.use_pass_reflection_mask:       yield (n_("Reflection Mask"),       "X",    'VALUE')
+    if sdpb or crl.use_pass_reflection_albedo:     yield (n_("Reflection Albedo"),     "RGB",  'COLOR')
+    if sdpb or crl.use_pass_reflection_normal:     yield (n_("Reflection Normal"),     "XYZ",  'VECTOR')
+    if sdpb or crl.use_pass_reflection_depth:      yield (n_("Reflection Depth"),      "Z",    'VALUE')
+    if sdpb or crl.use_pass_reflection_emission:   yield (n_("Reflection Emission"),   "RGB",  'COLOR')
+    if sdpb or crl.use_pass_reflection_direct:     yield (n_("Reflection Direct"),     "RGB",  'COLOR')
+    if sdpb or crl.use_pass_reflection_throughput: yield (n_("Reflection Throughput"), "RGB",  'COLOR')
+    if sdpb or crl.use_pass_reflection_direction:  yield (n_("Reflection Direction"),  "XYZ",  'VECTOR')
+    if sdpb or crl.use_pass_reflection_mask:       yield (n_("Reflection Mask"),       "X",    'VALUE')
+    if sdpb:
+        for branch in ("SDPB", "Reflection", "Refraction"):
+            for field in ("Specular Tint", "Coat Tint", "Coat Normal", "Sheen", "Tangent",
+                          "SSS Radius", "SSS Parameters", "SSS Method", "Film", "Layers",
+                          "Modes", "Source", "Input Normal"):
+                yield (branch + " " + field, "RGB", 'COLOR')
+        yield (n_("Reflection Roughness"), "X", 'VALUE')
+        yield (n_("Reflection Metallic"), "X", 'VALUE')
+        yield (n_("Reflection Position"), "XYZ", 'VECTOR')
+        for branch in ("Reflection", "Refraction"):
+            yield (branch + " Geo Normal", "XYZ", 'VECTOR')
+            yield (branch + " Alpha", "X", 'VALUE')
+            yield (branch + " Anisotropic", "X", 'VALUE')
+            for field in ("Optics", "BSDF", "Diffuse Color", "Glossy Color", "Transmission Color",
+                          "Diffuse Direct", "Glossy Direct", "Transport"):
+                yield (branch + " " + field, "RGB", 'COLOR')
     # autopep8: on
 
     # Debug passes.

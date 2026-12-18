@@ -128,6 +128,37 @@ const NodeEnum *Pass::get_type_enum()
     pass_type_enum.insert("reflection_direct", PASS_REFLECTION_DIRECT);
     pass_type_enum.insert("reflection_throughput", PASS_REFLECTION_THROUGHPUT);
     pass_type_enum.insert("reflection_direction", PASS_REFLECTION_DIRECTION);
+    pass_type_enum.insert("refraction_geo_normal", PASS_REFRACTION_GEO_NORMAL);
+    pass_type_enum.insert("refraction_optics", PASS_REFRACTION_OPTICS);
+    pass_type_enum.insert("refraction_alpha", PASS_REFRACTION_ALPHA);
+    pass_type_enum.insert("refraction_bsdf", PASS_REFRACTION_BSDF);
+    pass_type_enum.insert("refraction_anisotropic", PASS_REFRACTION_ANISOTROPIC);
+    pass_type_enum.insert("refraction_diffuse_color", PASS_REFRACTION_DIFFUSE_COLOR);
+    pass_type_enum.insert("refraction_glossy_color", PASS_REFRACTION_GLOSSY_COLOR);
+    pass_type_enum.insert("refraction_transmission_color", PASS_REFRACTION_TRANSMISSION_COLOR);
+    pass_type_enum.insert("refraction_diffuse_direct", PASS_REFRACTION_DIFFUSE_DIRECT);
+    pass_type_enum.insert("refraction_glossy_direct", PASS_REFRACTION_GLOSSY_DIRECT);
+    pass_type_enum.insert("refraction_transport", PASS_REFRACTION_TRANSPORT);
+    pass_type_enum.insert("reflection_roughness", PASS_REFLECTION_ROUGHNESS);
+    pass_type_enum.insert("reflection_metallic", PASS_REFLECTION_METALLIC);
+    pass_type_enum.insert("reflection_position", PASS_REFLECTION_POSITION);
+    pass_type_enum.insert("reflection_geo_normal", PASS_REFLECTION_GEO_NORMAL);
+    pass_type_enum.insert("reflection_optics", PASS_REFLECTION_OPTICS);
+    pass_type_enum.insert("reflection_alpha", PASS_REFLECTION_ALPHA);
+    pass_type_enum.insert("reflection_bsdf", PASS_REFLECTION_BSDF);
+    pass_type_enum.insert("reflection_anisotropic", PASS_REFLECTION_ANISOTROPIC);
+    pass_type_enum.insert("reflection_diffuse_color", PASS_REFLECTION_DIFFUSE_COLOR);
+    pass_type_enum.insert("reflection_glossy_color", PASS_REFLECTION_GLOSSY_COLOR);
+    pass_type_enum.insert("reflection_transmission_color", PASS_REFLECTION_TRANSMISSION_COLOR);
+    pass_type_enum.insert("reflection_diffuse_direct", PASS_REFLECTION_DIFFUSE_DIRECT);
+    pass_type_enum.insert("reflection_glossy_direct", PASS_REFLECTION_GLOSSY_DIRECT);
+    pass_type_enum.insert("reflection_transport", PASS_REFLECTION_TRANSPORT);
+#define SDPB_REGISTER(id, label) \
+    pass_type_enum.insert("sdpb_" #id, PASS_SDPB_##id); \
+    pass_type_enum.insert("reflection_sdpb_" #id, PASS_SDPB_R_##id); \
+    pass_type_enum.insert("refraction_sdpb_" #id, PASS_SDPB_L_##id);
+    SDPB_FIELDS(SDPB_REGISTER)
+#undef SDPB_REGISTER
     pass_type_enum.insert("reflection_mask", PASS_REFLECTION_MASK);
 
 #ifdef WITH_CYCLES_DEBUG
@@ -415,6 +446,28 @@ PassInfo Pass::get_info(const PassType type,
       pass_info.num_components = 1;
       break;
 
+#define SDPB_CASE(id, label) case PASS_SDPB_##id: case PASS_SDPB_R_##id: case PASS_SDPB_L_##id:
+    SDPB_FIELDS(SDPB_CASE)
+#undef SDPB_CASE
+    case PASS_REFRACTION_GEO_NORMAL:
+    case PASS_REFRACTION_OPTICS:
+    case PASS_REFRACTION_BSDF:
+    case PASS_REFRACTION_DIFFUSE_COLOR:
+    case PASS_REFRACTION_GLOSSY_COLOR:
+    case PASS_REFRACTION_TRANSMISSION_COLOR:
+    case PASS_REFRACTION_DIFFUSE_DIRECT:
+    case PASS_REFRACTION_GLOSSY_DIRECT:
+    case PASS_REFRACTION_TRANSPORT:
+    case PASS_REFLECTION_POSITION:
+    case PASS_REFLECTION_GEO_NORMAL:
+    case PASS_REFLECTION_OPTICS:
+    case PASS_REFLECTION_BSDF:
+    case PASS_REFLECTION_DIFFUSE_COLOR:
+    case PASS_REFLECTION_GLOSSY_COLOR:
+    case PASS_REFLECTION_TRANSMISSION_COLOR:
+    case PASS_REFLECTION_DIFFUSE_DIRECT:
+    case PASS_REFLECTION_GLOSSY_DIRECT:
+    case PASS_REFLECTION_TRANSPORT:
     case PASS_REFRACTION_ALBEDO:
     case PASS_REFRACTION_NORMAL:
     case PASS_REFRACTION_EMISSION:
@@ -430,6 +483,12 @@ PassInfo Pass::get_info(const PassType type,
     case PASS_REFLECTION_DIRECTION:
       pass_info.num_components = 3;
       break;
+    case PASS_REFRACTION_ALPHA:
+    case PASS_REFRACTION_ANISOTROPIC:
+    case PASS_REFLECTION_ROUGHNESS:
+    case PASS_REFLECTION_METALLIC:
+    case PASS_REFLECTION_ALPHA:
+    case PASS_REFLECTION_ANISOTROPIC:
     case PASS_REFRACTION_DEPTH:
     case PASS_REFRACTION_ROUGHNESS:
     case PASS_REFRACTION_METALLIC:

@@ -175,10 +175,41 @@ KERNEL_STRUCT_MEMBER(film, int, pass_reflection_direct)
 KERNEL_STRUCT_MEMBER(film, int, pass_reflection_throughput)
 KERNEL_STRUCT_MEMBER(film, int, pass_reflection_direction)
 KERNEL_STRUCT_MEMBER(film, int, pass_reflection_mask)
-/* Padding (+11 ints added, -2 old pads, +3 new pads => +12 ints = +48 bytes, 16B aligned). */
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_geo_normal)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_optics)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_alpha)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_bsdf)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_anisotropic)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_diffuse_color)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_glossy_color)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_transmission_color)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_diffuse_direct)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_glossy_direct)
+KERNEL_STRUCT_MEMBER(film, int, pass_refraction_transport)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_roughness)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_metallic)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_position)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_geo_normal)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_optics)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_alpha)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_bsdf)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_anisotropic)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_diffuse_color)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_glossy_color)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_transmission_color)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_diffuse_direct)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_glossy_direct)
+KERNEL_STRUCT_MEMBER(film, int, pass_reflection_transport)
+#define SDPB_OFFSET(id, label) \
+  KERNEL_STRUCT_MEMBER(film, int, pass_sdpb_##id) \
+  KERNEL_STRUCT_MEMBER(film, int, pass_sdpb_r_##id) \
+  KERNEL_STRUCT_MEMBER(film, int, pass_sdpb_l_##id)
+SDPB_FIELDS(SDPB_OFFSET)
+#undef SDPB_OFFSET
+KERNEL_STRUCT_MEMBER(film, int, use_sdpb)
+/* Keep KernelFilm aligned to 16 bytes. */
 KERNEL_STRUCT_MEMBER(film, int, pad1)
 KERNEL_STRUCT_MEMBER(film, int, pad2)
-KERNEL_STRUCT_MEMBER(film, int, pad3)
 KERNEL_STRUCT_END(KernelFilm)
 
 /* Integrator. */

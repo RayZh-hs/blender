@@ -257,6 +257,44 @@ ccl_device
       const bool refractive_caustics = true;
 #endif
 
+      /* Collapse only values used together by Principled. In particular do this
+       * before averaging textures, closure mixtures or antialiasing samples. */
+      if (kernel_data.film.use_sdpb &&
+          (path_flag & (PATH_RAY_TRANSPARENT_BACKGROUND | PATH_RAY_AUX_PASS)))
+      {
+        const float w = mix_weight;
+        const float sheen = fmaxf(0.0f, stack_load(stack, data.sheen_weight));
+        const float scale = saturatef(stack_load(stack, data.transmission_dispersion_scale));
+        const float abbe = fmaxf(0.0f, stack_load(stack, data.transmission_dispersion_abbe_number));
+        const ClosureType method = data.subsurface_method;
+        sd->sdpb.specular_tint += w * max(stack_load(stack, data.specular_tint), zero_float3());
+        sd->sdpb.coat_tint += w * max(stack_load(stack, data.coat_tint), zero_float3());
+        sd->sdpb.coat_normal += w * safe_normalize_fallback(
+            stack_load_float3_default(stack, data.coat_normal_offset, N), sd->N);
+        sd->sdpb.sheen += (w * sheen) * max(stack_load(stack, data.sheen_tint), zero_float3());
+        sd->sdpb.tangent += w * safe_normalize(T);
+        sd->sdpb.radius += w * max(stack_load(stack, data.subsurface_radius) *
+                                      stack_load(stack, data.subsurface_scale),
+                                  zero_float3());
+        sd->sdpb.subsurface += w * make_float3(stack_load(stack, data.subsurface_anisotropy),
+                                              stack_load(stack, data.subsurface_ior),
+                                              saturatef(stack_load(stack, data.diffuse_roughness)));
+        sd->sdpb.method += w * make_float3(float(method == CLOSURE_BSSRDF_RANDOM_WALK_ID),
+                                          float(method == CLOSURE_BSSRDF_RANDOM_WALK_LEGACY_ID),
+                                          float(method == CLOSURE_BSSRDF_RANDOM_WALK_SKIN_ID));
+        sd->sdpb.film += w * make_float3(thinfilm_thickness, thinfilm_ior, safe_divide(scale, abbe));
+        sd->sdpb.layers += w * make_float3(fmaxf(1.0f, stack_load(stack, data.coat_ior)),
+                                           saturatef(stack_load(stack, data.sheen_roughness)),
+                                           float(stack_load(stack, data.thin_wall) != 0));
+        sd->sdpb.modes += w * make_float3(
+            float(distribution == CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID),
+            float(method == CLOSURE_BSSRDF_BURLEY_ID),
+            1.0f);
+        sd->sdpb.source += w * stack_load(stack, data.emission_color) *
+                           stack_load(stack, data.emission_strength);
+        sd->sdpb.normal += w * N;
+      }
+
       /* Metallic component */
       const float metallic = saturatef(stack_load(stack, data.metallic));
       if (metallic > CLOSURE_WEIGHT_CUTOFF) {
@@ -297,13 +335,22 @@ ccl_device
       const float transmission_weight = saturatef(stack_load(stack, data.transmission_weight));
       if (path_flag & PATH_RAY_AUX_PASS) {
         const float alpha = saturatef(stack_load(stack, data.alpha));
-        const float pbr_w = mix_weight * alpha *
-                            (1.0f - transmission_weight * (1.0f - metallic));
+        /* The endpoint can itself be glass. Do not discard its material. */
+        const float pbr_w = kernel_data.film.use_sdpb ?
+                                mix_weight :
+                                mix_weight * alpha * (1.0f - transmission_weight * (1.0f - metallic));
         if (pbr_w > 0.0f) {
-          sd->closure_pbr_albedo += pbr_w * clamped_base_color;
+          sd->closure_pbr_albedo += pbr_w * (kernel_data.film.use_sdpb ? base_color : clamped_base_color);
           sd->closure_pbr_roughness += pbr_w * roughness;
           sd->closure_pbr_metallic += pbr_w * metallic;
           sd->closure_pbr_weight += pbr_w;
+          sd->closure_pbr_optics += pbr_w * make_float3(
+              transmission_weight, ior - 1.5f, stack_load(stack, data.specular_ior_level) - 0.5f);
+          sd->closure_pbr_alpha += pbr_w * (alpha - 1.0f);
+          sd->closure_pbr_bsdf += pbr_w * make_float3(stack_load(stack, data.coat_weight),
+                                                     stack_load(stack, data.coat_roughness) - 0.03f,
+                                                     stack_load(stack, data.subsurface_weight));
+          sd->closure_pbr_anisotropic += pbr_w * anisotropic;
         }
       }
       if (transmission_weight > CLOSURE_WEIGHT_CUTOFF) {
@@ -527,6 +574,9 @@ ccl_device
         N = safe_normalize_fallback(N, sd->N);
         const float3 valid_reflection_N = maybe_ensure_valid_specular_reflection(sd, N);
         const float anisotropy = saturatef(stack_load(stack, cdata.anisotropy));
+        if (path_flag & PATH_RAY_AUX_PASS) {
+          sd->closure_pbr_anisotropic += mix_weight * anisotropy;
+        }
         const float roughness = saturatef(stack_load(stack, cdata.roughness));
         bsdf->alpha_x = sqr(roughness);
         bsdf->alpha_y = sqr(roughness);
@@ -651,6 +701,7 @@ ccl_device
       if (path_flag & PATH_RAY_AUX_PASS) {
         sd->closure_pbr_albedo += mix_weight * saturate(closure_weight);
         sd->closure_pbr_roughness += mix_weight * linear_roughness;
+        sd->closure_pbr_anisotropic += mix_weight * stack_load(stack, bsdf_data.anisotropy);
         sd->closure_pbr_metallic += mix_weight;
         sd->closure_pbr_weight += mix_weight;
       }
@@ -725,6 +776,13 @@ ccl_device
         bsdf->N = maybe_ensure_valid_specular_reflection(sd, N);
         bsdf->T = zero_float3();
 
+        if (path_flag & PATH_RAY_AUX_PASS) {
+          sd->closure_pbr_weight += mix_weight;
+          sd->closure_pbr_albedo += mix_weight * saturate(closure_weight);
+          sd->closure_pbr_roughness += mix_weight * saturatef(stack_load(stack, bsdf_data.roughness));
+          sd->closure_pbr_optics += mix_weight * make_float3(
+              1.0f, stack_load(stack, bsdf_data.ior) - 1.5f, 0.0f);
+        }
         float eta = fmaxf(stack_load(stack, bsdf_data.ior), 1e-5f);
         eta = (sd->runtime_flag & SR_BACKFACING) ? 1.0f / eta : eta;
 
@@ -811,6 +869,13 @@ ccl_device
         fresnel->f90 = white;
         fresnel->exponent = -ior;
         const Spectrum color = max(rgb_to_spectrum(stack_load(stack, bsdf_data.color)), black);
+        if (path_flag & PATH_RAY_AUX_PASS) {
+          sd->closure_pbr_weight += mix_weight;
+          sd->closure_pbr_albedo += mix_weight * saturate(color);
+          sd->closure_pbr_roughness += mix_weight * sqrtf(roughness);
+          sd->closure_pbr_optics += mix_weight * make_float3(1.0f, ior - 1.5f, 0.0f);
+          sd->closure_pbr_anisotropic += mix_weight * anisotropy;
+        }
         fresnel->tint = {float(reflective_caustics) * color, float(refractive_caustics) * color};
         fresnel->thin_film.thickness = thinfilm_thickness;
         fresnel->thin_film.ior = (sd->runtime_flag & SR_BACKFACING) ? thinfilm_ior / ior :

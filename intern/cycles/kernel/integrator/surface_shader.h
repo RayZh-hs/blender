@@ -1278,11 +1278,22 @@ ccl_device void surface_shader_eval(KernelGlobals kg,
   sd->num_closure = 0;
   sd->num_closure_left = max_closures;
   sd->closure_transparent_extinction = zero_spectrum();
+  if (kernel_data.film.use_sdpb &&
+      (path_flag & (PATH_RAY_TRANSPARENT_BACKGROUND | PATH_RAY_AUX_PASS)))
+  {
+#define SDPB_CLEAR(id, label) sd->sdpb.id = zero_float3();
+    SDPB_FIELDS(SDPB_CLEAR)
+#undef SDPB_CLEAR
+  }
   if (path_flag & PATH_RAY_AUX_PASS) {
     sd->closure_pbr_albedo = zero_spectrum();
     sd->closure_pbr_roughness = 0.0f;
     sd->closure_pbr_metallic = 0.0f;
     sd->closure_pbr_weight = 0.0f;
+    sd->closure_pbr_optics = zero_float3();
+    sd->closure_pbr_bsdf = zero_float3();
+    sd->closure_pbr_anisotropic = 0.0f;
+    sd->closure_pbr_alpha = 0.0f;
   }
 
 #ifdef __OSL__
