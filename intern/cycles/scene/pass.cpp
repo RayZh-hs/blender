@@ -139,6 +139,7 @@ const NodeEnum *Pass::get_type_enum()
     pass_type_enum.insert("refraction_diffuse_direct", PASS_REFRACTION_DIFFUSE_DIRECT);
     pass_type_enum.insert("refraction_glossy_direct", PASS_REFRACTION_GLOSSY_DIRECT);
     pass_type_enum.insert("refraction_transport", PASS_REFRACTION_TRANSPORT);
+    pass_type_enum.insert("sky_transmittance", PASS_SKY_TRANSMITTANCE);
     pass_type_enum.insert("reflection_roughness", PASS_REFLECTION_ROUGHNESS);
     pass_type_enum.insert("reflection_metallic", PASS_REFLECTION_METALLIC);
     pass_type_enum.insert("reflection_position", PASS_REFLECTION_POSITION);
@@ -458,6 +459,7 @@ PassInfo Pass::get_info(const PassType type,
     case PASS_REFRACTION_DIFFUSE_DIRECT:
     case PASS_REFRACTION_GLOSSY_DIRECT:
     case PASS_REFRACTION_TRANSPORT:
+    case PASS_SKY_TRANSMITTANCE:
     case PASS_REFLECTION_POSITION:
     case PASS_REFLECTION_GEO_NORMAL:
     case PASS_REFLECTION_OPTICS:

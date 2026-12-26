@@ -1765,6 +1765,12 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         default=False,
         update=update_render_passes,
     )
+    use_pass_sky_transmittance: BoolProperty(
+        name="Sky Transmittance",
+        description="Deliver deterministic RGB sky transmittance through primary transparent layers",
+        default=False,
+        update=update_render_passes,
+    )
     use_pass_reflection_albedo: BoolProperty(
         name="Reflection Albedo",
         description="Deliver 1-bounce reflected surface albedo pass",
@@ -1865,6 +1871,7 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         ("use_pass_refraction_direct", "Refraction Direct", "Deliver 1-time refraction direct light pass"),
         ("use_pass_refraction_position", "Refraction Position", "Deliver 1-time refraction position pass"),
         ("use_pass_refraction_transport", "Refraction Transport", "Deliver joint refracted surface transport pass"),
+        ("use_pass_sky_transmittance", "Sky Transmittance", "Deliver deterministic RGB sky transmittance through primary transparent layers"),
         ("use_pass_refraction_throughput", "Refraction Throughput", "Deliver 1-time refraction throughput pass"),
         ("use_pass_refraction_direction", "Refraction Direction", "Deliver 1-time refraction direction pass"),
         ("use_pass_refraction_mask", "Refraction Mask", "Deliver 1-time refraction mask pass"),

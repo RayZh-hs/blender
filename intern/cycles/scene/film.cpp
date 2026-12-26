@@ -261,6 +261,7 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_refraction_diffuse_direct = PASS_UNUSED;
   kfilm->pass_refraction_glossy_direct = PASS_UNUSED;
   kfilm->pass_refraction_transport = PASS_UNUSED;
+  kfilm->pass_sky_transmittance = PASS_UNUSED;
   kfilm->pass_reflection_roughness = PASS_UNUSED;
   kfilm->pass_reflection_metallic = PASS_UNUSED;
   kfilm->pass_reflection_position = PASS_UNUSED;
@@ -616,6 +617,9 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         break;
       case PASS_REFRACTION_TRANSPORT:
         kfilm->pass_refraction_transport = kfilm->pass_stride;
+        break;
+      case PASS_SKY_TRANSMITTANCE:
+        kfilm->pass_sky_transmittance = kfilm->pass_stride;
         break;
       case PASS_REFLECTION_ROUGHNESS:
         kfilm->pass_reflection_roughness = kfilm->pass_stride;

@@ -233,6 +233,7 @@ def list_render_passes(scene, srl):
     if sdpb or crl.use_pass_refraction_direct:     yield (n_("Refraction Direct"),     "RGB",  'COLOR')
     if sdpb or crl.use_pass_refraction_position:   yield (n_("Refraction Position"),   "XYZ",  'VECTOR')
     if sdpb or crl.use_pass_refraction_transport:  yield (n_("Refraction Transport"),  "RGB",  'COLOR')
+    if crl.use_pass_sky_transmittance:             yield (n_("Sky Transmittance"),     "RGB",  'COLOR')
     if sdpb or crl.use_pass_refraction_throughput: yield (n_("Refraction Throughput"), "RGB",  'COLOR')
     if sdpb or crl.use_pass_refraction_direction:  yield (n_("Refraction Direction"),  "XYZ",  'VECTOR')
     if sdpb or crl.use_pass_refraction_mask:       yield (n_("Refraction Mask"),       "X",    'VALUE')

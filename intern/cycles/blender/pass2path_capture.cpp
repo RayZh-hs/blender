@@ -80,6 +80,7 @@ enum CaptureSchemaMode {
   CAPTURE_SCHEMA_LEGACY_V6 = 0,
   CAPTURE_SCHEMA_V7_BSDF = 1,
   CAPTURE_SCHEMA_V8_SYM121 = 2,
+  CAPTURE_SCHEMA_V12 = 3,
 };
 
 class MemoryOutputDriver : public OutputDriver {
@@ -122,6 +123,7 @@ std::vector<Pass2PathPass> build_pass2path_requests(const bool sdpb, const int s
 {
   const bool need_v7_bsdf = (schema_mode >= CAPTURE_SCHEMA_V7_BSDF);
   const bool need_v8_sym121 = (schema_mode >= CAPTURE_SCHEMA_V8_SYM121);
+  const bool need_v12 = (schema_mode >= CAPTURE_SCHEMA_V12);
   std::vector<Pass2PathPass> requests = {
       {"Combined", PASS_COMBINED, 4},
       {"Depth", PASS_DEPTH, 1},
@@ -161,6 +163,9 @@ std::vector<Pass2PathPass> build_pass2path_requests(const bool sdpb, const int s
       {"Reflection Position", PASS_REFLECTION_POSITION, 3},
       {"Reflection Transport", PASS_REFLECTION_TRANSPORT, 3},
     });
+  }
+  if (need_v12) {
+    requests.push_back({"Sky Transmittance", PASS_SKY_TRANSMITTANCE, 3});
   }
   /* SDPB is a legacy layout. Never let a stale layer toggle register native
    * Emission under the same name as the compressed v7/v8 material AOV. */
@@ -233,7 +238,8 @@ void apply_pass2path_integrator_settings(Scene *scene,
                                          const blender::ViewLayer &view_layer,
                                          const int refraction_samples,
                                          const int aux_fork_depth,
-                                         const float ao_distance)
+                                         const float ao_distance,
+                                         const int schema_mode = CAPTURE_SCHEMA_LEGACY_V6)
 {
   /* Match render_dataset.py. Transparent traversal (including shadow rays)
    * has its own scene budget, independent of the indirect bounce limit. */
@@ -257,8 +263,12 @@ void apply_pass2path_integrator_settings(Scene *scene,
   }
 
   /* Inference inputs share one scene-linear scale. The addon applies film
-   * exposure to the finished prediction, as Cycles does to Combined. */
-  scene->film->set_pass_alpha_threshold(view_layer.pass_alpha_threshold);
+   * exposure to the finished prediction, as Cycles does to Combined.
+   * For v12+, pass_alpha_threshold=0 eliminates the 0.50 alpha cliff so every
+   * non-cutout primary layer writes a clean front G-buffer while the aux
+   * refraction branch carries behind-surface geometry and Sky Transmittance. */
+  scene->film->set_pass_alpha_threshold(
+      (schema_mode >= CAPTURE_SCHEMA_V12) ? 0.0f : view_layer.pass_alpha_threshold);
   scene->film->set_exposure(1.0f);
   if (scene->background->get_transparent()) {
     scene->background->set_transparent(false);
@@ -885,7 +895,7 @@ PyObject *pass2path_capture_py(PyObject * /*self*/, PyObject *args)
     scene->image_manager->device_load_builtin(session->device.get(), scene, session->progress);
 
     apply_pass2path_integrator_settings(
-        scene, *b_view_layer, refraction_samples, aux_fork_depth, ao_distance);
+        scene, *b_view_layer, refraction_samples, aux_fork_depth, ao_distance, schema_mode);
 
     if (capture_hdri) {
       capture_world_hdri_in_session(session.get(),
@@ -1404,7 +1414,7 @@ PyObject *pass2path_vp_capture_py(PyObject * /*self*/, PyObject *args)
       vp->needs_sync = false;
     }
     apply_pass2path_integrator_settings(
-        scene, *b_view_layer, refraction_samples, aux_fork_depth, ao_distance);
+        scene, *b_view_layer, refraction_samples, aux_fork_depth, ao_distance, schema_mode);
 
     /* Optional equirectangular World HDRI capture runs BEFORE the main pass so the main
      * Pass2Path GPU RenderBuffers remain resident at exit for zero-copy CUDA IPC export. */
@@ -1826,7 +1836,7 @@ PyObject *pass2path_passes_async_start_py(PyObject * /*self*/, PyObject *args)
         job->session->device.get(), scene, job->session->progress);
 
     apply_pass2path_integrator_settings(
-        scene, *b_view_layer, refraction_samples, aux_fork_depth, ao_distance);
+        scene, *b_view_layer, refraction_samples, aux_fork_depth, ao_distance, schema_mode);
 
     BufferParams buffer_params;
     buffer_params.width = width;

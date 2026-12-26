@@ -845,6 +845,7 @@ static bool get_known_pass_type(blender::RenderPass &b_pass, PassType &type, Pas
   MAP_PASS("Refraction Diffuse Direct", PASS_REFRACTION_DIFFUSE_DIRECT, true);
   MAP_PASS("Refraction Glossy Direct", PASS_REFRACTION_GLOSSY_DIRECT, true);
   MAP_PASS("Refraction Transport", PASS_REFRACTION_TRANSPORT, true);
+  MAP_PASS("Sky Transmittance", PASS_SKY_TRANSMITTANCE, true);
   MAP_PASS("Reflection Roughness", PASS_REFLECTION_ROUGHNESS, true);
   MAP_PASS("Reflection Metallic", PASS_REFLECTION_METALLIC, true);
   MAP_PASS("Reflection Position", PASS_REFLECTION_POSITION, true);

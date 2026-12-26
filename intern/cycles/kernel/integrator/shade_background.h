@@ -256,6 +256,16 @@ ccl_device void integrator_shade_background(KernelGlobals kg,
   if (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) {
     if (!aux_path_is_secondary(state)) {
       film_write_auxiliary_ray<false>(kg, state, render_buffer);
+#ifdef __PASSES__
+      if (kernel_data.film.pass_sky_transmittance != PASS_UNUSED &&
+          (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_TRANSPARENT_BACKGROUND))
+      {
+        ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
+        const Spectrum throughput = max(INTEGRATOR_STATE(state, path, throughput),
+                                        zero_spectrum());
+        film_write_pass_spectrum(buffer + kernel_data.film.pass_sky_transmittance, throughput);
+      }
+#endif
     }
     integrator_path_terminate(kg, state, render_buffer, DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
     return;

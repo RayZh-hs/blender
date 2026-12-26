@@ -514,6 +514,7 @@ enum PassType {
   PASS_REFRACTION_DIRECTION,
   PASS_REFRACTION_MASK,
   PASS_REFRACTION_TRANSPORT,
+  PASS_SKY_TRANSMITTANCE,
   PASS_CATEGORY_REFRACTION_END = 159,
 
   /* 1-bounce Reflection passes (mirrors, metals, glossy surfaces, and glass front-Fresnel). */
