@@ -282,6 +282,11 @@ ccl_device_inline float path_state_continuation_probability(KernelGlobals kg,
                                                             const uint32_t path_flag)
 {
   if (path_flag & PATH_RAY_TRANSPARENT) {
+    if (kernel_data.film.use_pass2path_materials &&
+        (path_flag & PATH_RAY_TRANSPARENT_BACKGROUND))
+    {
+      return 1.0f;
+    }
     const int transparent_bounce = INTEGRATOR_STATE(state, path, transparent_bounce);
     /* Do at least specified number of bounces without RR. */
     if (transparent_bounce <= kernel_data.integrator.transparent_min_bounce) {

@@ -5,6 +5,7 @@
 set(INC
   ..
   ../../../source/blender/makesrna
+  ../../../source/blender/python/intern
   # RNA_prototypes.hh
   ${CMAKE_BINARY_DIR}/source/blender/makesrna
 )
@@ -26,6 +27,7 @@ set(SRC
   object_cull.cpp
   output_driver.cpp
   pass2path_capture.cpp
+  pass2path_material.cpp
   particles.cpp
   pointcloud.cpp
   curves.cpp
@@ -48,6 +50,7 @@ set(SRC
   object_cull.h
   output_driver.h
   pass2path_capture.h
+  pass2path_material.h
   sync.h
   session.h
   util.h

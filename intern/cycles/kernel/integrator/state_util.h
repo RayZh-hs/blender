@@ -701,6 +701,33 @@ ccl_device_inline IntegratorState integrator_state_reflection_split(KernelGlobal
   return to_state;
 }
 
+/* Split state for secondary bounce>=1 Fresnel fork (1->2 radiance-only child).
+ * On CPU, auxiliary paths run inside a contiguous aux_pool[8] indexed by bits 3..5 of aux_fork_flags. */
+ccl_device_inline IntegratorState integrator_state_aux_fork_split(KernelGlobals kg,
+                                                                  IntegratorState state,
+                                                                  const int next_cpu_slot)
+{
+#if defined(__KERNEL_GPU__)
+  (void)next_cpu_slot;
+  ConstIntegratorState to_state = atomic_fetch_and_add_uint32(
+      &kernel_integrator_state.next_main_path_index[0], 1);
+
+  integrator_state_copy_only(kg, to_state, state);
+#else
+  const int cur_cpu_slot = int((state->path.aux_fork_flags >> 3u) & 0x07u);
+  IntegratorStateCPU *ccl_restrict to_state = state + (next_cpu_slot - cur_cpu_slot);
+
+  to_state->path = state->path;
+  to_state->ray = state->ray;
+  to_state->isect = state->isect;
+#  ifdef __VOLUME__
+  integrator_state_copy_volume_stack(kg, to_state, state);
+#  endif
+#endif
+
+  return to_state;
+}
+
 ccl_device_inline int integrator_state_bounce(ConstIntegratorState state,
                                               const uint32_t /*path_flag*/)
 {

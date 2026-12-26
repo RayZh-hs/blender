@@ -299,6 +299,7 @@ class BlenderSync {
    * If this flag is false then the data is considered to be up-to-date and will not be
    * synchronized at all. */
   bool has_updates_ = true;
+  bool shader_pass2path_materials = false;
 
   float frame_last_synced = 0;
 };

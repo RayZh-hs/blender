@@ -207,9 +207,8 @@ KERNEL_STRUCT_MEMBER(film, int, pass_reflection_transport)
 SDPB_FIELDS(SDPB_OFFSET)
 #undef SDPB_OFFSET
 KERNEL_STRUCT_MEMBER(film, int, use_sdpb)
-/* Keep KernelFilm aligned to 16 bytes. */
-KERNEL_STRUCT_MEMBER(film, int, pad1)
-KERNEL_STRUCT_MEMBER(film, int, pad2)
+KERNEL_STRUCT_MEMBER(film, int, use_pass2path_materials)
+KERNEL_STRUCT_MEMBER(film, int, background_only)
 KERNEL_STRUCT_END(KernelFilm)
 
 /* Integrator. */
@@ -301,6 +300,14 @@ KERNEL_STRUCT_MEMBER(integrator, int, refraction_samples)
 KERNEL_STRUCT_MEMBER_DONT_SPECIALIZE
 KERNEL_STRUCT_MEMBER(integrator, int, aa_samples)
 KERNEL_STRUCT_MEMBER(integrator, int, has_reflection_passes)
+/* Max Fresnel reflection/refraction fork depth D_f (1 = primary surface only; up to 4). */
+KERNEL_STRUCT_MEMBER_DONT_SPECIALIZE
+KERNEL_STRUCT_MEMBER(integrator, int, aux_fork_depth)
+/* Merge secondary Fresnel branch radiance while keeping G-Buffer on dominant branch. */
+KERNEL_STRUCT_MEMBER_DONT_SPECIALIZE
+KERNEL_STRUCT_MEMBER(integrator, int, aux_radiance_merge)
+KERNEL_STRUCT_MEMBER(integrator, int, aux_pad1)
+KERNEL_STRUCT_MEMBER(integrator, int, aux_pad2)
 KERNEL_STRUCT_END(KernelIntegrator)
 
 /* Image. */

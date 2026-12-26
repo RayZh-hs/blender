@@ -138,6 +138,23 @@ class PathTrace {
    * Return true if all copies are successful. */
   bool copy_render_tile_from_device();
 
+  /* Zero-copy GPU render buffer export via CUDA IPC for single-GPU full-frame renders. */
+  struct GpuRenderBufferExport {
+    bool valid = false;
+    uint8_t ipc_handle[64] = {};
+    int cuda_device = 0;
+    int width = 0;
+    int height = 0;
+    int window_x = 0;
+    int window_y = 0;
+    int stride = 0;
+    int pass_stride = 0;
+    int num_samples = 0;
+    size_t num_floats = 0;
+    BufferParams buffer_params;
+  };
+  bool export_gpu_render_buffers_ipc(GpuRenderBufferExport &out);
+
   /* Read given full-frame file from disk, perform needed processing and write it to the software
    * via the write callback. */
   void process_full_buffer_from_disk(string_view filename);

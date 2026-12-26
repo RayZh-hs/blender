@@ -100,6 +100,10 @@ class CUDADevice : public GPUDevice {
   bool should_use_graphics_interop(const GraphicsInteropDevice &interop_device,
                                    const bool log) override;
 
+  bool export_cuda_ipc_mem_handle(const device_ptr ptr,
+                                  uint8_t handle_out[64],
+                                  int &cuda_device_out) override;
+
   unique_ptr<DeviceQueue> gpu_queue_create() override;
 
   int get_num_multiprocessors();

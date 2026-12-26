@@ -501,6 +501,10 @@ template<bool conductive>
 #if defined(__KERNEL_METAL_APPLE__)
 ccl_device
     __attribute__((noinline)) float fresnel_iridescence_channel(KernelGlobals kg,
+#elif defined(__KERNEL_OPTIX__)
+/* OptiX defines ccl_device as __forceinline__, which causes severe PTX bloat and optixModuleCreate
+ * stalls when thin-film Fresnel is called from multiple Pass2Path auxiliary microfacet helpers. */
+ccl_device_noinline float fresnel_iridescence_channel(KernelGlobals kg,
 #else
 ccl_device float fresnel_iridescence_channel(KernelGlobals kg,
 #endif

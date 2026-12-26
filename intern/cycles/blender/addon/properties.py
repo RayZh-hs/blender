@@ -564,6 +564,18 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         max=(1 << 24),
         default=4,
     )
+    aux_fork_depth: IntProperty(
+        name="Aux Fork Depth (Df)",
+        description="Maximum Fresnel reflection/refraction fork depth Df (1 = 1st surface only; 2-4 enables secondary 1->2 Fresnel forks)",
+        min=1,
+        max=4,
+        default=1,
+    )
+    aux_radiance_merge: BoolProperty(
+        name="Aux Radiance Merge",
+        description="Merge Fresnel-weighted Direct/Emission radiance from secondary forked branches while keeping G-Buffer on the dominant branch",
+        default=True,
+    )
 
     use_sample_subset: BoolProperty(
         name="Use Sample Subset",
@@ -1747,6 +1759,12 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         default=False,
         update=update_render_passes,
     )
+    use_pass_refraction_transport: BoolProperty(
+        name="Refraction Transport",
+        description="Deliver joint throughput-weighted radiance on refracted hidden surface",
+        default=False,
+        update=update_render_passes,
+    )
     use_pass_reflection_albedo: BoolProperty(
         name="Reflection Albedo",
         description="Deliver 1-bounce reflected surface albedo pass",
@@ -1795,6 +1813,38 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         default=False,
         update=update_render_passes,
     )
+    use_pass_reflection_roughness: BoolProperty(
+        name="Reflection Roughness",
+        description="Deliver 1-bounce reflected surface roughness pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_metallic: BoolProperty(
+        name="Reflection Metallic",
+        description="Deliver 1-bounce reflected surface metallic pass",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_position: BoolProperty(
+        name="Reflection Position",
+        description="Deliver world-space position of 1-bounce reflected surface",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_reflection_transport: BoolProperty(
+        name="Reflection Transport",
+        description="Deliver joint throughput-weighted radiance on 1-bounce reflected surface",
+        default=False,
+        update=update_render_passes,
+    )
+
+    use_pass2path_materials: BoolProperty(
+        name="Pass2Path Material Passes",
+        description="Populate registered material AOVs directly from Cycles shader graphs",
+        default=False,
+        options={'HIDDEN', 'SKIP_SAVE'},
+        update=update_render_passes,
+    )
 
     # Expose one opt-in switch for the additional endpoint descriptors.
     use_pass_sdpb: BoolProperty(
@@ -1814,14 +1864,19 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
         ("use_pass_refraction_emission", "Refraction Emission", "Deliver 1-time refraction emission pass"),
         ("use_pass_refraction_direct", "Refraction Direct", "Deliver 1-time refraction direct light pass"),
         ("use_pass_refraction_position", "Refraction Position", "Deliver 1-time refraction position pass"),
+        ("use_pass_refraction_transport", "Refraction Transport", "Deliver joint refracted surface transport pass"),
         ("use_pass_refraction_throughput", "Refraction Throughput", "Deliver 1-time refraction throughput pass"),
         ("use_pass_refraction_direction", "Refraction Direction", "Deliver 1-time refraction direction pass"),
         ("use_pass_refraction_mask", "Refraction Mask", "Deliver 1-time refraction mask pass"),
         ("use_pass_reflection_albedo", "Reflection Albedo", "Deliver 1-bounce reflection albedo pass"),
         ("use_pass_reflection_normal", "Reflection Normal", "Deliver 1-bounce reflection normal pass"),
         ("use_pass_reflection_depth", "Reflection Depth", "Deliver 1-bounce reflection depth pass"),
+        ("use_pass_reflection_roughness", "Reflection Roughness", "Deliver 1-bounce reflection roughness pass"),
+        ("use_pass_reflection_metallic", "Reflection Metallic", "Deliver 1-bounce reflection metallic pass"),
         ("use_pass_reflection_emission", "Reflection Emission", "Deliver 1-bounce reflection emission pass"),
         ("use_pass_reflection_direct", "Reflection Direct", "Deliver 1-bounce reflection direct light pass"),
+        ("use_pass_reflection_position", "Reflection Position", "Deliver 1-bounce reflection position pass"),
+        ("use_pass_reflection_transport", "Reflection Transport", "Deliver joint reflected surface transport pass"),
         ("use_pass_reflection_throughput", "Reflection Throughput", "Deliver 1-bounce reflection throughput pass"),
         ("use_pass_reflection_direction", "Reflection Direction", "Deliver 1-bounce reflection direction pass"),
         ("use_pass_reflection_mask", "Reflection Mask", "Deliver 1-bounce reflection hit mask pass"),

@@ -47,6 +47,11 @@ KERNEL_STRUCT_MEMBER(path, int, mnee_shadow_state, KERNEL_FEATURE_MNEE)
 KERNEL_STRUCT_MEMBER(path, float, optical_depth, KERNEL_FEATURE_PATH_TRACING)
 /* Cumulative ray path distance for 1-time refraction depth pass. */
 KERNEL_STRUCT_MEMBER(path, float, refraction_depth, KERNEL_FEATURE_PATH_TRACING)
+/* Bit-packed auxiliary fork state: bits 0..2 = used_forks (1..4), bits 3..5 = CPU pool slot (0..7),
+ * bit 7 = AUX_PATH_SECONDARY_BIT (1 = secondary radiance-only branch). */
+KERNEL_STRUCT_MEMBER(path, uint8_t, aux_fork_flags, KERNEL_FEATURE_PATH_TRACING)
+/* Relative Fresnel weight for secondary forked branch Direct/Emission radiance merge. */
+KERNEL_STRUCT_MEMBER(path, float, aux_radiance_weight, KERNEL_FEATURE_PATH_TRACING)
 /* Multiple importance sampling
  * The PDF of BSDF sampling at the last scatter point, which is at ray distance
  * zero and distance. Note that transparency and volume attenuation increase

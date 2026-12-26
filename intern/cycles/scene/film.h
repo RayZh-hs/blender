@@ -32,6 +32,8 @@ class Film : public Node {
 
   NODE_SOCKET_API(float, exposure)
   NODE_SOCKET_API(float, pass_alpha_threshold)
+  NODE_SOCKET_API(bool, use_pass2path_materials)
+  NODE_SOCKET_API(bool, background_only)
 
   NODE_SOCKET_API(PassType, display_pass)
   NODE_SOCKET_API(bool, show_active_pixels)

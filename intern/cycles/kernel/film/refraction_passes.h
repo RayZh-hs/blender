@@ -397,6 +397,38 @@ ccl_device_inline bool surface_shader_has_reflection(const ccl_private ShaderDat
   return false;
 }
 
+/* True when all active closures are smooth mirror/metallic reflectors (no diffuse/glass/emission). */
+ccl_device_inline bool surface_shader_is_specular_mirror(const ccl_private ShaderData *sd)
+{
+  if (!(sd->runtime_flag & SR_BSDF) ||
+      (sd->runtime_flag & (SR_EMISSION | SR_BSSRDF | SR_TRANSPARENT)))
+  {
+    return false;
+  }
+  bool has_mirror = false;
+  for (int i = 0; i < sd->num_closure; i++) {
+    const ccl_private ShaderClosure *sc = &sd->closure[i];
+    if (is_zero(sc->weight)) {
+      continue;
+    }
+    if (CLOSURE_IS_BSDF_MICROFACET(sc->type) && !CLOSURE_IS_REFRACTION(sc->type) &&
+        !CLOSURE_IS_GLASS(sc->type))
+    {
+      const ccl_private MicrofacetBsdf *bsdf = (const ccl_private MicrofacetBsdf *)sc;
+      const bool is_mirror_fresnel = (bsdf->fresnel_type == MicrofacetFresnel::CONDUCTOR ||
+                                      bsdf->fresnel_type == MicrofacetFresnel::F82_TINT ||
+                                      bsdf->fresnel_type == MicrofacetFresnel::NONE);
+      /* alpha = roughness^2 in Cycles; alpha <= 0.0625 corresponds to roughness <= 0.25. */
+      if (is_mirror_fresnel && bsdf->alpha_x <= 0.0625f && bsdf->alpha_y <= 0.0625f) {
+        has_mirror = true;
+        continue;
+      }
+    }
+    return false;
+  }
+  return has_mirror;
+}
+
 ccl_device_inline float reflection_closure_pick_weight(KernelGlobals kg,
                                                        const ccl_private ShaderData *sd,
                                                        const ccl_private ShaderClosure *sc)
@@ -503,6 +535,218 @@ ccl_device_inline int reflection_microfacet_sample(KernelGlobals kg,
   *r_avg_roughness_sq = alpha_x * alpha_y;
 
   return LABEL_REFLECT | (m_singular ? LABEL_SINGULAR : LABEL_GLOSSY);
+}
+
+/* ---------------- Unified Bounce>=1 Fresnel Fork Helpers (v7 + v8 transport) ---------------- */
+
+static constexpr uint8_t AUX_PATH_SECONDARY_BIT = 0x80u;
+
+ccl_device_forceinline uint8_t aux_path_pack_flags(const int used_forks,
+                                                   const int cpu_slot,
+                                                   const bool is_secondary)
+{
+  return uint8_t((uint(used_forks) & 0x07u) | ((uint(cpu_slot) & 0x07u) << 3u) |
+                 (is_secondary ? AUX_PATH_SECONDARY_BIT : 0u));
+}
+
+ccl_device_forceinline bool aux_path_is_secondary(ConstIntegratorState state)
+{
+  return (INTEGRATOR_STATE(state, path, aux_fork_flags) & AUX_PATH_SECONDARY_BIT) != 0u;
+}
+
+ccl_device_forceinline int aux_path_used_forks(ConstIntegratorState state)
+{
+  return int(INTEGRATOR_STATE(state, path, aux_fork_flags) & 0x07u);
+}
+
+ccl_device_forceinline int aux_path_cpu_slot(ConstIntegratorState state)
+{
+  return int((INTEGRATOR_STATE(state, path, aux_fork_flags) >> 3u) & 0x07u);
+}
+
+/* Secondary forked branch writes ONLY weighted Emission (and Direct via NEE) + exact beta-weighted
+ * joint Transport; G-Buffer passes remain strictly on the dominant branch. */
+ccl_device_inline void film_write_aux_secondary_emission(
+    KernelGlobals kg,
+    ConstIntegratorState state,
+    const ccl_private ShaderData *sd,
+    ccl_global float *ccl_restrict render_buffer,
+    const bool is_reflection_pass,
+    const float radiance_weight)
+{
+#ifdef __PASSES__
+  if (radiance_weight <= 1e-5f) {
+    return;
+  }
+  const Spectrum raw_emission = max(surface_shader_emission(sd), zero_spectrum());
+  if (is_zero(raw_emission)) {
+    return;
+  }
+  ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
+  const Spectrum emission = raw_emission * radiance_weight;
+  const Spectrum transport_beta = max(INTEGRATOR_STATE(state, path, throughput), zero_spectrum());
+  if (is_reflection_pass) {
+    if (kernel_data.film.pass_reflection_emission != PASS_UNUSED) {
+      film_write_pass_spectrum(buffer + kernel_data.film.pass_reflection_emission, emission);
+    }
+    if (kernel_data.film.pass_reflection_transport != PASS_UNUSED) {
+      film_write_pass_spectrum(buffer + kernel_data.film.pass_reflection_transport,
+                               raw_emission * transport_beta);
+    }
+  }
+  else {
+    if (kernel_data.film.pass_refraction_emission != PASS_UNUSED) {
+      film_write_pass_spectrum(buffer + kernel_data.film.pass_refraction_emission, emission);
+    }
+    if (kernel_data.film.pass_refraction_transport != PASS_UNUSED) {
+      film_write_pass_spectrum(buffer + kernel_data.film.pass_refraction_transport,
+                               raw_emission * transport_beta);
+    }
+  }
+#else
+  (void)kg;
+  (void)state;
+  (void)sd;
+  (void)render_buffer;
+  (void)is_reflection_pass;
+  (void)radiance_weight;
+#endif
+}
+
+/* Sample a single microfacet normal H on a glass BSDF and evaluate BOTH its reflection
+ * and refraction lobes simultaneously (used on bounce >= 1 for argmax(F, T) dominant choice
+ * and optional 1->2 secondary Fresnel fork when D_f > 1). */
+template<MicrofacetType m_type>
+ccl_device_inline void aux_glass_microfacet_sample_dual(
+    KernelGlobals kg,
+    const ccl_private ShaderData *sd,
+    const ccl_private MicrofacetBsdf *bsdf,
+    const float2 rand,
+    ccl_private bool *r_refl_valid,
+    ccl_private float3 *r_refl_wo,
+    ccl_private Spectrum *r_refl_weight,
+    ccl_private bool *r_refr_valid,
+    ccl_private float3 *r_refr_wo,
+    ccl_private Spectrum *r_refr_weight,
+    ccl_private float *r_avg_roughness_sq,
+    ccl_private bool *r_is_singular)
+{
+  *r_refl_valid = false;
+  *r_refr_valid = false;
+  *r_refl_wo = zero_float3();
+  *r_refr_wo = zero_float3();
+  *r_refl_weight = zero_spectrum();
+  *r_refr_weight = zero_spectrum();
+  *r_avg_roughness_sq = 0.0f;
+  *r_is_singular = true;
+
+  const float3 N = bsdf->N;
+  const float3 wi = sd->wi;
+  const float cos_NI = dot(N, wi);
+  if (cos_NI <= 0.0f) {
+    return;
+  }
+
+  const float m_eta = bsdf->ior;
+  const float m_inv_eta = safe_divide(1.0f, m_eta);
+  const float alpha_x = bsdf->alpha_x;
+  const float alpha_y = bsdf->alpha_y;
+  const bool m_singular = alpha_is_almost_specular(alpha_x, alpha_y);
+  *r_avg_roughness_sq = alpha_x * alpha_y;
+  *r_is_singular = m_singular;
+
+  float3 H;
+  float3 local_H = make_float3(0.0f, 0.0f, 1.0f);
+  float3 local_I = make_float3(0.0f, 0.0f, cos_NI);
+  if (m_singular) {
+    H = N;
+  }
+  else {
+    float3 X, Y;
+    if (alpha_x == alpha_y) {
+      make_orthonormals(N, &X, &Y);
+    }
+    else {
+      make_orthonormals_tangent(N, bsdf->T, &X, &Y);
+    }
+    local_I = make_float3(dot(X, wi), dot(Y, wi), cos_NI);
+    if (m_type == MicrofacetType::GGX) {
+      local_H = microfacet_ggx_sample_vndf(local_I, alpha_x, alpha_y, rand);
+    }
+    else {
+      local_H = microfacet_beckmann_sample_vndf(local_I, alpha_x, alpha_y, rand);
+    }
+    H = to_global(local_H, X, Y, N);
+  }
+
+  const float cos_HI = dot(H, wi);
+  if (cos_HI <= 0.0f) {
+    return;
+  }
+
+  float cos_HO = 0.0f;
+  const FresnelCoeff coeff = microfacet_fresnel(kg, bsdf, cos_HI, &cos_HO);
+  const Spectrum reflectance = coeff.reflectance;
+  const Spectrum transmittance = coeff.transmittance;
+
+  /* Evaluate reflection lobe. */
+  if (!is_zero(reflectance)) {
+    const float3 wo_r = 2.0f * cos_HI * H - wi;
+    const float cos_NO = dot(N, wo_r);
+    const float cos_NgO = dot(sd->Ng, wo_r);
+    if (cos_NgO > 0.0f && cos_NO > 0.0f) {
+      Spectrum weight = reflectance;
+      if (!m_singular) {
+        float lambdaI, lambdaO;
+        if (alpha_x == alpha_y) {
+          const float alpha2 = alpha_x * alpha_y;
+          lambdaO = bsdf_lambda<m_type>(alpha2, cos_NO);
+          lambdaI = bsdf_lambda<m_type>(alpha2, cos_NI);
+        }
+        else {
+          const float3 local_O = 2.0f * cos_HI * local_H - local_I;
+          lambdaO = bsdf_aniso_lambda<m_type>(alpha_x, alpha_y, local_O);
+          lambdaI = bsdf_aniso_lambda<m_type>(alpha_x, alpha_y, local_I);
+        }
+        weight *= safe_divide(1.0f + lambdaI, 1.0f + lambdaI + lambdaO);
+      }
+      if (m_type == MicrofacetType::GGX) {
+        weight *= bsdf->energy_scale;
+      }
+      weight = bsdf->weight * max(weight, zero_spectrum());
+      if (!is_zero(weight)) {
+        *r_refl_valid = true;
+        *r_refl_wo = wo_r;
+        *r_refl_weight = weight;
+      }
+    }
+  }
+
+  /* Evaluate refraction lobe. */
+  if (!is_zero(transmittance)) {
+    const float3 wo_t = refract_angle(wi, H, cos_HO, m_inv_eta);
+    const float cos_NO = dot(N, wo_t);
+    const float cos_NgO = dot(sd->Ng, wo_t);
+    if (cos_NgO < 0.0f && cos_NO < 0.0f) {
+      Spectrum weight = transmittance;
+      const bool t_singular = m_singular || (fabsf(m_eta - 1.0f) < 1e-4f);
+      if (!t_singular) {
+        const float alpha2 = alpha_x * alpha_y;
+        const float lambdaO = bsdf_lambda<m_type>(alpha2, cos_NO);
+        const float lambdaI = bsdf_lambda<m_type>(alpha2, cos_NI);
+        weight *= safe_divide(1.0f + lambdaI, 1.0f + lambdaI + lambdaO);
+      }
+      if (m_type == MicrofacetType::GGX) {
+        weight *= bsdf->energy_scale;
+      }
+      weight = bsdf->weight * max(weight, zero_spectrum());
+      if (!is_zero(weight)) {
+        *r_refr_valid = true;
+        *r_refr_wo = wo_t;
+        *r_refr_weight = weight;
+      }
+    }
+  }
 }
 
 CCL_NAMESPACE_END

@@ -297,6 +297,15 @@ class Device {
     return false;
   }
 
+  /* Export a 64-byte CUDA IPC memory handle for a device-resident allocation so another local
+   * process on the same GPU (e.g. Pass2Path PyTorch inference) can access it with zero copies. */
+  virtual bool export_cuda_ipc_mem_handle(const device_ptr /*ptr*/,
+                                          uint8_t /*handle_out*/[64],
+                                          int & /*cuda_device_out*/)
+  {
+    return false;
+  }
+
   /* Graphics resources interoperability.
    *
    * The interoperability comes here by the meaning that the device is capable of computing result

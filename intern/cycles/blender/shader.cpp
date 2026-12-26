@@ -5,6 +5,7 @@
 #include "scene/shader.h"
 #include "kernel/svm/types.h"
 #include "scene/background.h"
+#include "scene/film.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
 #include "scene/osl.h"
@@ -13,6 +14,7 @@
 #include "scene/shader_nodes.h"
 
 #include "blender/image.h"
+#include "blender/pass2path_material.h"
 #include "blender/sync.h"
 #include "blender/util.h"
 
@@ -1192,6 +1194,11 @@ static ShaderNode *add_node(Scene *scene,
   }
   else if (b_node.is_type("ShaderNodeOutputAOV"_ustr)) {
     const auto &storage = *static_cast<blender::NodeShaderOutputAOV *>(b_node.storage);
+    /* The private capture layout owns these names. Never combine an artist's
+     * output with the material pass or change the Blender node tree. */
+    if (scene->film->get_use_pass2path_materials() && pass2path_material_output(storage.name)) {
+      return nullptr;
+    }
     OutputAOVNode *aov = graph->create_node<OutputAOVNode>();
     aov->set_name(ustring(storage.name));
     node = aov;
@@ -1716,8 +1723,23 @@ void BlenderSync::sync_materials(blender::Depsgraph &b_depsgraph,
     }
     new_shader_view_layer_aovs.append({b_aov.name, b_aov.type});
   }
+  const bool material_passes = scene->film->get_use_pass2path_materials();
   const bool aovs_changed_between_view_layers = new_shader_view_layer_aovs !=
-                                                shader_view_layer_aovs;
+                                                   shader_view_layer_aovs ||
+                                               shader_pass2path_materials != material_passes;
+
+  /* The default shader lives across view layers, including layers that have
+   * no material passes. Never modify a graph compiled for a previous layout. */
+  if (aovs_changed_between_view_layers && (material_passes || shader_pass2path_materials)) {
+    Shader *shader = scene->default_surface;
+    shader->set_graph(ShaderManager::default_surface_graph());
+    if (material_passes) {
+      pass2path_add_material_outputs(scene, shader->graph.get());
+    }
+    shader->graph->simplify(scene);
+    updated_shaders.insert(shader);
+  }
+  shader_pass2path_materials = material_passes;
 
   blender::DEGIDIterData data{};
   data.graph = &b_depsgraph;
@@ -1771,6 +1793,12 @@ void BlenderSync::sync_materials(blender::Depsgraph &b_depsgraph,
       shader->set_displacement_method(get_displacement_method(b_mat));
 
       shader->set_graph(std::move(graph));
+
+      /* Capture the sockets after group/proxy resolution and before simplification.
+       * This also lets attribute discovery see all material pass dependencies. */
+      if (material_passes) {
+        pass2path_add_material_outputs(scene, shader->graph.get());
+      }
 
       /* By simplifying the shader graph as soon as possible, some
        * redundant shader nodes might be removed which prevents loading

@@ -135,6 +135,8 @@ NODE_DEFINE(Integrator)
 
   SOCKET_INT(aa_samples, "AA Samples", 0);
   SOCKET_INT(refraction_samples, "Refraction Samples", 4);
+  SOCKET_INT(aux_fork_depth, "Aux Fresnel Fork Depth", 1);
+  SOCKET_BOOLEAN(aux_radiance_merge, "Aux Radiance Merge", true);
   SOCKET_BOOLEAN(use_sample_subset, "Use Sample Subset", false);
   SOCKET_INT(sample_subset_offset, "Sample Subset Offset", 0);
   SOCKET_INT(sample_subset_length, "Sample Subset Length", MAX_SAMPLES);
@@ -414,6 +416,8 @@ void Integrator::device_update(Device *device, DeviceScene *dscene, Scene *scene
   kintegrator->has_reflection_passes = has_reflection_passes;
   kintegrator->refraction_samples = clamped_refraction_samples;
   kintegrator->aa_samples = clamped_aa_samples;
+  kintegrator->aux_fork_depth = clamp(aux_fork_depth, 1, 4);
+  kintegrator->aux_radiance_merge = aux_radiance_merge ? 1 : 0;
 
   if (use_pixel_jitter) {
     if (use_custom_pixel_jitter_sample) {

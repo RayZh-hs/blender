@@ -1335,7 +1335,12 @@ int PathTraceWorkGPU::max_refraction_splits_per_path() const
   }
   const int R = max(device_scene_->data.integrator.refraction_samples, 1);
   const int S = device_scene_->data.integrator.aa_samples;
-  return (S > 0 && S < R) ? divide_up(R, S) : 1;
+  const int base = (S > 0 && S < R) ? divide_up(R, S) : 1;
+  const int extra_forks = (device_scene_->data.integrator.aux_radiance_merge &&
+                           device_scene_->data.integrator.aux_fork_depth > 1) ?
+                              clamp(device_scene_->data.integrator.aux_fork_depth - 1, 0, 3) :
+                              0;
+  return base << extra_forks;
 }
 
 int PathTraceWorkGPU::max_reflection_splits_per_path() const
@@ -1345,7 +1350,12 @@ int PathTraceWorkGPU::max_reflection_splits_per_path() const
   }
   const int R = max(device_scene_->data.integrator.refraction_samples, 1);
   const int S = device_scene_->data.integrator.aa_samples;
-  return (S > 0 && S < R) ? divide_up(R, S) : 1;
+  const int base = (S > 0 && S < R) ? divide_up(R, S) : 1;
+  const int extra_forks = (device_scene_->data.integrator.aux_radiance_merge &&
+                           device_scene_->data.integrator.aux_fork_depth > 1) ?
+                              clamp(device_scene_->data.integrator.aux_fork_depth - 1, 0, 3) :
+                              0;
+  return base << extra_forks;
 }
 
 int PathTraceWorkGPU::shadow_catcher_count_possible_splits()

@@ -254,18 +254,25 @@ ccl_device void integrator_shade_background(KernelGlobals kg,
   PROFILING_INIT(kg, PROFILING_SHADE_LIGHT_SETUP);
 
   if (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFRACTION_PASS) {
-    film_write_auxiliary_ray<false>(kg, state, render_buffer);
+    if (!aux_path_is_secondary(state)) {
+      film_write_auxiliary_ray<false>(kg, state, render_buffer);
+    }
     integrator_path_terminate(kg, state, render_buffer, DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
     return;
   }
   if (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_REFLECTION_PASS) {
-    film_write_auxiliary_ray<true>(kg, state, render_buffer);
+    if (!aux_path_is_secondary(state)) {
+      film_write_auxiliary_ray<true>(kg, state, render_buffer);
+    }
     integrator_path_terminate(kg, state, render_buffer, DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
     return;
   }
 
   /* TODO: unify these in a single loop to only have a single shader evaluation call. */
-  ShaderEvalResult result = integrate_sun_lights(kg, state, render_buffer);
+  /* Explicit sun lights are supplied separately from the World panorama. */
+  ShaderEvalResult result = kernel_data.film.background_only ?
+                                SHADER_EVAL_EMPTY :
+                                integrate_sun_lights(kg, state, render_buffer);
   if (result == SHADER_EVAL_CACHE_MISS) {
     integrator_path_cache_miss(state, DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
     return;

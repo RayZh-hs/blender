@@ -94,7 +94,7 @@ ccl_device_forceinline float3 integrate_surface_ray_offset(KernelGlobals kg,
   if (ray_triangle_intersect_self(local_ray_P, local_ray_D, verts)) {
     return ray_P;
   }
-  return ray_offset(ray_P, sd->Ng);
+  return ray_offset(ray_P, (dot(ray_D, sd->Ng) < 0.0f) ? -sd->Ng : sd->Ng);
 }
 
 ccl_device_forceinline bool integrate_surface_holdout(KernelGlobals kg,
@@ -246,12 +246,17 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
 
   /* Copy state from main path to shadow path. */
   const Spectrum unlit_throughput = INTEGRATOR_STATE(state, path, throughput);
-  /* Keep the existing Direct pass local. Carry the unclipped optical weight on
-   * the same shadow ray for the joint estimator, including partial occlusion. */
+  /* Keep the existing Direct pass local (or Fresnel-weighted for secondary fork branches).
+   * Carry the exact physical optical throughput on the same shadow ray for joint Transport. */
   const bool auxiliary = (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_AUX_PASS) != 0;
-  const Spectrum throughput = auxiliary ? bsdf_spectrum : unlit_throughput * bsdf_spectrum;
+  const bool aux_secondary = auxiliary && aux_path_is_secondary(state);
+  const float aux_rad_w = aux_secondary ? INTEGRATOR_STATE(state, path, aux_radiance_weight) : 1.0f;
+  const Spectrum throughput = auxiliary ? (aux_secondary ? (bsdf_spectrum * aux_rad_w) : bsdf_spectrum) :
+                                          (unlit_throughput * bsdf_spectrum);
   if (auxiliary && (kernel_data.kernel_features & KERNEL_FEATURE_AUX_TRANSPORT)) {
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, unshadowed_throughput) = unlit_throughput;
+    const Spectrum safe_beta = max(unlit_throughput, zero_spectrum());
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, unshadowed_throughput) =
+        aux_secondary ? (safe_beta / fmaxf(aux_rad_w, 1e-6f)) : safe_beta;
   }
 
   if (!(kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_TREE)) {
@@ -320,9 +325,10 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
 /* Path tracing: sample point on light and evaluate light shader, then
  * queue shadow ray to be traced. */
 template<uint64_t node_feature_mask>
-#if defined(__KERNEL_HIP__)
+#if defined(__KERNEL_HIP__) || defined(__KERNEL_OPTIX__)
 /* Inlining the function makes gfx1102 crash rendering principled_bsdf_bevel_emission_137420.blend
- * using SDK 7.2.1. */
+ * using SDK 7.2.1, and causes severe PTX bloat / optixModuleCreate stalls on OptiX when also
+ * called from Pass2Path auxiliary continuation paths. */
 ccl_device_noinline
 #elif defined(__KERNEL_GPU__)
 ccl_device_forceinline
@@ -795,7 +801,7 @@ ccl_device_inline void integrator_split_refraction_pass(KernelGlobals kg,
       (INTEGRATOR_STATE(state, path, flag) | PATH_RAY_REFRACTION_PASS |
        PATH_RAY_REFRACTION_SPLIT_DONE) &
       ~(PATH_RAY_TERMINATE | PATH_RAY_DENOISING_FEATURES | PATH_RAY_VOLUME_PRIMARY_TRANSMIT |
-        PATH_RAY_SHADOW_CATCHER_BACKGROUND | PATH_RAY_SUBSURFACE);
+        PATH_RAY_SHADOW_CATCHER_BACKGROUND | PATH_RAY_SUBSURFACE | PATH_RAY_SPECTRAL);
 
 #if defined(__KERNEL_GPU__)
   const int r_step = (S > 0 && S < R) ? S : R;
@@ -803,9 +809,12 @@ ccl_device_inline void integrator_split_refraction_pass(KernelGlobals kg,
     IntegratorState to_state = integrator_state_refraction_split(kg, state);
     INTEGRATOR_STATE_WRITE(to_state, path, sample) = r;
     INTEGRATOR_STATE_WRITE(to_state, path, bounce) = 0;
+    INTEGRATOR_STATE_WRITE(to_state, path, glossy_bounce) = 0;
     INTEGRATOR_STATE_WRITE(to_state, path, transmission_bounce) = 0;
     INTEGRATOR_STATE_WRITE(to_state, path, transparent_bounce) = 0;
     INTEGRATOR_STATE_WRITE(to_state, path, refraction_depth) = initial_depth;
+    INTEGRATOR_STATE_WRITE(to_state, path, aux_fork_flags) = aux_path_pack_flags(1, 0, false);
+    INTEGRATOR_STATE_WRITE(to_state, path, aux_radiance_weight) = 1.0f;
     INTEGRATOR_STATE_WRITE(to_state, path, flag) = split_flag;
 #  ifdef __PATH_GUIDING__
     INTEGRATOR_STATE_WRITE(to_state, guiding, path_segment) = nullptr;
@@ -819,9 +828,12 @@ ccl_device_inline void integrator_split_refraction_pass(KernelGlobals kg,
   (void)S;
   IntegratorState to_state = integrator_state_refraction_split(kg, state);
   INTEGRATOR_STATE_WRITE(to_state, path, bounce) = 0;
+  INTEGRATOR_STATE_WRITE(to_state, path, glossy_bounce) = 0;
   INTEGRATOR_STATE_WRITE(to_state, path, transmission_bounce) = 0;
   INTEGRATOR_STATE_WRITE(to_state, path, transparent_bounce) = 0;
   INTEGRATOR_STATE_WRITE(to_state, path, refraction_depth) = initial_depth;
+  INTEGRATOR_STATE_WRITE(to_state, path, aux_fork_flags) = aux_path_pack_flags(1, 0, false);
+  INTEGRATOR_STATE_WRITE(to_state, path, aux_radiance_weight) = 1.0f;
   INTEGRATOR_STATE_WRITE(to_state, path, flag) = split_flag;
 #  ifdef __PATH_GUIDING__
   INTEGRATOR_STATE_WRITE(to_state, guiding, path_segment) = nullptr;
@@ -876,7 +888,7 @@ ccl_device_inline int integrate_refraction_surface_bounce(KernelGlobals kg,
   const float pick_pdf = picked_weight / sum_pick_weight;
   const int max_trans_bounces = max(
       min(kernel_data.integrator.max_bounce, kernel_data.integrator.max_transmission_bounce), 12);
-  const int max_transparent_bounces = max(kernel_data.integrator.transparent_max_bounce, 8);
+  const int max_transparent_bounces = kernel_data.integrator.transparent_max_bounce;
 
   if (CLOSURE_IS_BSDF_TRANSPARENT(picked_sc->type)) {
     if (transparent_bounce >= max_transparent_bounces) {
@@ -1001,10 +1013,27 @@ ccl_device_inline int integrate_refraction_surface_bounce(KernelGlobals kg,
 }
 
 template<uint64_t node_feature_mask>
-ccl_device int integrate_refraction_surface(KernelGlobals kg,
-                                            IntegratorState state,
-                                            ccl_private ShaderData *sd,
-                                            ccl_global float *ccl_restrict render_buffer)
+#if defined(__KERNEL_OPTIX__)
+ccl_device_noinline
+#else
+ccl_device
+#endif
+    int integrate_aux_unified_continuation(KernelGlobals kg,
+                                           IntegratorState state,
+                                           ccl_private ShaderData *sd,
+                                           ccl_global float *ccl_restrict render_buffer,
+                                           const bool is_reflection_pass);
+
+template<uint64_t node_feature_mask>
+#if defined(__KERNEL_OPTIX__)
+ccl_device_noinline
+#else
+ccl_device
+#endif
+    int integrate_refraction_surface(KernelGlobals kg,
+                                     IntegratorState state,
+                                     ccl_private ShaderData *sd,
+                                     ccl_global float *ccl_restrict render_buffer)
 {
   const int bounce = INTEGRATOR_STATE(state, path, bounce);
   const float prev_ray_tmin = INTEGRATOR_STATE(state, ray, tmin);
@@ -1032,6 +1061,9 @@ ccl_device int integrate_refraction_surface(KernelGlobals kg,
   const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
 
+  /* Trace auxiliary passes cleanly at center Fraunhofer d-line (nominal IOR). */
+  sd->shader_flag &= ~SD_REQUIRES_WAVELENGTH;
+
   surface_shader_eval<node_feature_mask>(
       kg, state, sd, render_buffer, path_visibility, path_flag);
 
@@ -1051,32 +1083,21 @@ ccl_device int integrate_refraction_surface(KernelGlobals kg,
     }
   }
 
-  if (!surface_shader_has_refraction_or_transparency(sd)) {
-    /* Hit an opaque hidden surface: write refraction passes, trace shadowed direct light, terminate. */
-    if (bounce > 0) {
-      film_write_auxiliary_surface<false>(kg, state, sd, render_buffer);
-#ifdef __PASSES__
-      if (kernel_data.film.pass_refraction_direct != PASS_UNUSED ||
-          kernel_data.film.pass_refraction_diffuse_direct != PASS_UNUSED ||
-          kernel_data.film.pass_refraction_glossy_direct != PASS_UNUSED ||
-          kernel_data.film.pass_refraction_transport != PASS_UNUSED) {
-        RNGState rng_state;
-        path_state_rng_load(state, &rng_state);
-        INTEGRATOR_STATE_WRITE(state, path, bounce) = 0;
-        integrate_surface_direct_light<node_feature_mask>(kg, state, sd, &rng_state);
-      }
-#endif
+  if (bounce == 0) {
+    if (!surface_shader_has_refraction_or_transparency(sd)) {
+      return LABEL_NONE;
     }
-    return LABEL_NONE;
+    const int continue_label = integrate_refraction_surface_bounce(kg, state, sd);
+#ifdef __VOLUME__
+    if (continue_label & LABEL_TRANSMIT) {
+      volume_stack_enter_exit<false>(kg, state, sd);
+    }
+#endif
+    return continue_label;
   }
 
-  const int continue_label = integrate_refraction_surface_bounce(kg, state, sd);
-#ifdef __VOLUME__
-  if (continue_label & LABEL_TRANSMIT) {
-    volume_stack_enter_exit<false>(kg, state, sd);
-  }
-#endif
-  return continue_label;
+  return integrate_aux_unified_continuation<node_feature_mask>(
+      kg, state, sd, render_buffer, false);
 }
 
 /* Split auxiliary path(s) at primary reflective/metallic/glass surface for 1-bounce reflection passes. */
@@ -1101,7 +1122,7 @@ ccl_device_inline void integrator_split_reflection_pass(KernelGlobals kg,
       (INTEGRATOR_STATE(state, path, flag) | PATH_RAY_REFLECTION_PASS |
        PATH_RAY_REFLECTION_SPLIT_DONE) &
       ~(PATH_RAY_TERMINATE | PATH_RAY_DENOISING_FEATURES | PATH_RAY_VOLUME_PRIMARY_TRANSMIT |
-        PATH_RAY_SHADOW_CATCHER_BACKGROUND | PATH_RAY_SUBSURFACE);
+        PATH_RAY_SHADOW_CATCHER_BACKGROUND | PATH_RAY_SUBSURFACE | PATH_RAY_SPECTRAL);
 
 #if defined(__KERNEL_GPU__)
   const int r_step = (S > 0 && S < R) ? S : R;
@@ -1109,9 +1130,12 @@ ccl_device_inline void integrator_split_reflection_pass(KernelGlobals kg,
     IntegratorState to_state = integrator_state_reflection_split(kg, state);
     INTEGRATOR_STATE_WRITE(to_state, path, sample) = r;
     INTEGRATOR_STATE_WRITE(to_state, path, bounce) = 0;
+    INTEGRATOR_STATE_WRITE(to_state, path, glossy_bounce) = 0;
     INTEGRATOR_STATE_WRITE(to_state, path, transmission_bounce) = 0;
     INTEGRATOR_STATE_WRITE(to_state, path, transparent_bounce) = 0;
     INTEGRATOR_STATE_WRITE(to_state, path, refraction_depth) = initial_depth;
+    INTEGRATOR_STATE_WRITE(to_state, path, aux_fork_flags) = aux_path_pack_flags(1, 0, false);
+    INTEGRATOR_STATE_WRITE(to_state, path, aux_radiance_weight) = 1.0f;
     INTEGRATOR_STATE_WRITE(to_state, path, flag) = split_flag;
 #  ifdef __PATH_GUIDING__
     INTEGRATOR_STATE_WRITE(to_state, guiding, path_segment) = nullptr;
@@ -1125,9 +1149,12 @@ ccl_device_inline void integrator_split_reflection_pass(KernelGlobals kg,
   (void)S;
   IntegratorState to_state = integrator_state_reflection_split(kg, state);
   INTEGRATOR_STATE_WRITE(to_state, path, bounce) = 0;
+  INTEGRATOR_STATE_WRITE(to_state, path, glossy_bounce) = 0;
   INTEGRATOR_STATE_WRITE(to_state, path, transmission_bounce) = 0;
   INTEGRATOR_STATE_WRITE(to_state, path, transparent_bounce) = 0;
   INTEGRATOR_STATE_WRITE(to_state, path, refraction_depth) = initial_depth;
+  INTEGRATOR_STATE_WRITE(to_state, path, aux_fork_flags) = aux_path_pack_flags(1, 0, false);
+  INTEGRATOR_STATE_WRITE(to_state, path, aux_radiance_weight) = 1.0f;
   INTEGRATOR_STATE_WRITE(to_state, path, flag) = split_flag;
 #  ifdef __PATH_GUIDING__
   INTEGRATOR_STATE_WRITE(to_state, guiding, path_segment) = nullptr;
@@ -1234,8 +1261,16 @@ ccl_device_inline int integrate_reflection_surface_bounce(KernelGlobals kg,
       kg, INTEGRATOR_STATE(state, ray, dD), avg_roughness_sq);
 #endif
 
-  INTEGRATOR_STATE_WRITE(state, path, throughput) *= (closure_throughput / pick_pdf);
-  INTEGRATOR_STATE_WRITE(state, path, bounce) = 1;
+  const Spectrum step_weight = closure_throughput / pick_pdf;
+  INTEGRATOR_STATE_WRITE(state, path, throughput) *= step_weight;
+  if (aux_path_is_secondary(state)) {
+    const float atten = clamp(fabsf(average(step_weight)), 0.0f, 1.0f);
+    INTEGRATOR_STATE_WRITE(state, path, aux_radiance_weight) =
+        INTEGRATOR_STATE(state, path, aux_radiance_weight) * atten;
+  }
+  INTEGRATOR_STATE_WRITE(state, path, glossy_bounce) =
+      INTEGRATOR_STATE(state, path, glossy_bounce) + 1;
+  INTEGRATOR_STATE_WRITE(state, path, bounce) = INTEGRATOR_STATE(state, path, bounce) + 1;
   INTEGRATOR_STATE_WRITE(state, path, visibility) = PATH_RAY_VISIBILITY_GLOSSY;
   INTEGRATOR_STATE_WRITE(state, path, flag) &= ~PATH_RAY_TRANSPARENT_BACKGROUND;
   INTEGRATOR_STATE_WRITE(state, path, rng_offset) += PRNG_BOUNCE_NUM;
@@ -1243,11 +1278,379 @@ ccl_device_inline int integrate_reflection_surface_bounce(KernelGlobals kg,
   return label;
 }
 
+/* Unified bounce >= 1 auxiliary path continuation shared by BOTH Reflection and Refraction passes. */
 template<uint64_t node_feature_mask>
-ccl_device int integrate_reflection_surface(KernelGlobals kg,
-                                            IntegratorState state,
-                                            ccl_private ShaderData *sd,
-                                            ccl_global float *ccl_restrict render_buffer)
+#if defined(__KERNEL_OPTIX__)
+ccl_device_noinline
+#else
+ccl_device
+#endif
+    int integrate_aux_unified_continuation(KernelGlobals kg,
+                                           IntegratorState state,
+                                           ccl_private ShaderData *sd,
+                                           ccl_global float *ccl_restrict render_buffer,
+                                           const bool is_reflection_pass)
+{
+  const int bounce = INTEGRATOR_STATE(state, path, bounce);
+  const uint16_t transparent_bounce = INTEGRATOR_STATE(state, path, transparent_bounce);
+  const uint16_t transmission_bounce = INTEGRATOR_STATE(state, path, transmission_bounce);
+  const uint16_t glossy_bounce = INTEGRATOR_STATE(state, path, glossy_bounce);
+
+  /* 1. Pure transparent alpha cutout pass-through. */
+  if (pass2path_is_cutout(sd)) {
+    if (transparent_bounce >= kernel_data.integrator.transparent_max_bounce) {
+      return LABEL_NONE;
+    }
+    INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(sd->ray_length);
+    INTEGRATOR_STATE_WRITE(state, path, transparent_bounce) = transparent_bounce + 1;
+#ifdef __VOLUME__
+    volume_stack_enter_exit<false>(kg, state, sd);
+#endif
+    return LABEL_TRANSMIT | LABEL_TRANSPARENT;
+  }
+
+  const int max_total_bounces = 16;
+  const int max_trans_bounces = max(12, kernel_data.integrator.max_transmission_bounce);
+  const int max_mirror_bounces = 8;
+
+  /* 2. Refractive / glass / transmissive surface (enables Reflect->Refract and Refract->Refract). */
+  if (bounce < max_total_bounces && transmission_bounce < max_trans_bounces &&
+      surface_shader_has_refraction_or_transparency(sd))
+  {
+    RNGState rng_state;
+    path_state_rng_load(state, &rng_state);
+    const float3 rand_bsdf = path_state_rng_3D(kg, &rng_state, PRNG_SURFACE_BSDF);
+
+    const bool is_backfacing = ((sd->runtime_flag & SR_BACKFACING) != 0);
+    const bool allow_tir = (transmission_bounce > 0) || is_backfacing;
+
+    float sum_pick_weight = 0.0f;
+    for (int i = 0; i < sd->num_closure; i++) {
+      sum_pick_weight += refraction_closure_pick_weight(kg, sd, &sd->closure[i], allow_tir);
+    }
+
+    const ccl_private ShaderClosure *picked_sc = nullptr;
+    float picked_weight = 0.0f;
+    if (sum_pick_weight > 0.0f) {
+      float r_pick = rand_bsdf.z * sum_pick_weight;
+      for (int i = 0; i < sd->num_closure; i++) {
+        const ccl_private ShaderClosure *sc = &sd->closure[i];
+        const float w = refraction_closure_pick_weight(kg, sd, sc, allow_tir);
+        if (w <= 0.0f) {
+          continue;
+        }
+        picked_sc = sc;
+        picked_weight = w;
+        if (r_pick <= w) {
+          break;
+        }
+        r_pick -= w;
+      }
+    }
+
+    if (picked_sc != nullptr && picked_weight > 0.0f &&
+        (picked_sc->type == CLOSURE_BSDF_MICROFACET_GGX_GLASS_ID ||
+         picked_sc->type == CLOSURE_BSDF_MICROFACET_BECKMANN_GLASS_ID))
+    {
+      const float pick_pdf = picked_weight / sum_pick_weight;
+      bool refl_valid = false;
+      bool refr_valid = false;
+      float3 refl_wo = zero_float3();
+      float3 refr_wo = zero_float3();
+      Spectrum refl_w = zero_spectrum();
+      Spectrum refr_w = zero_spectrum();
+      float avg_roughness_sq = 0.0f;
+      bool is_singular = true;
+
+      if (picked_sc->type == CLOSURE_BSDF_MICROFACET_GGX_GLASS_ID) {
+        aux_glass_microfacet_sample_dual<MicrofacetType::GGX>(
+            kg,
+            sd,
+            (const ccl_private MicrofacetBsdf *)picked_sc,
+            make_float2(rand_bsdf.x, rand_bsdf.y),
+            &refl_valid,
+            &refl_wo,
+            &refl_w,
+            &refr_valid,
+            &refr_wo,
+            &refr_w,
+            &avg_roughness_sq,
+            &is_singular);
+      }
+      else {
+        aux_glass_microfacet_sample_dual<MicrofacetType::BECKMANN>(
+            kg,
+            sd,
+            (const ccl_private MicrofacetBsdf *)picked_sc,
+            make_float2(rand_bsdf.x, rand_bsdf.y),
+            &refl_valid,
+            &refl_wo,
+            &refl_w,
+            &refr_valid,
+            &refr_wo,
+            &refr_w,
+            &avg_roughness_sq,
+            &is_singular);
+      }
+
+      const float refl_s = refl_valid ? fabsf(average(refl_w)) : 0.0f;
+      const float refr_s = refr_valid ? fabsf(average(refr_w)) : 0.0f;
+
+      bool dom_valid = false;
+      bool dom_is_transmit = false;
+      float3 dom_wo = zero_float3();
+      Spectrum dom_w = zero_spectrum();
+      float dom_s = 0.0f;
+
+      bool sec_valid = false;
+      bool sec_is_transmit = false;
+      float3 sec_wo = zero_float3();
+      Spectrum sec_w = zero_spectrum();
+      float sec_s = 0.0f;
+
+      if (is_backfacing) {
+        if (refr_valid && refr_s > 0.0f) {
+          dom_valid = true;
+          dom_is_transmit = true;
+          dom_wo = refr_wo;
+          dom_w = refr_w;
+          dom_s = refr_s;
+          if (refl_valid && refl_s > 0.0f) {
+            sec_valid = true;
+            sec_is_transmit = false;
+            sec_wo = refl_wo;
+            sec_w = refl_w;
+            sec_s = refl_s;
+          }
+        }
+        else if (refl_valid && refl_s > 0.0f) {
+          dom_valid = true;
+          dom_is_transmit = false;
+          dom_wo = refl_wo;
+          dom_w = refl_w;
+          dom_s = refl_s;
+        }
+      }
+      else {
+        if (refr_valid && (!refl_valid || refr_s >= refl_s)) {
+          dom_valid = true;
+          dom_is_transmit = true;
+          dom_wo = refr_wo;
+          dom_w = refr_w;
+          dom_s = refr_s;
+          if (refl_valid && refl_s > 0.0f) {
+            sec_valid = true;
+            sec_is_transmit = false;
+            sec_wo = refl_wo;
+            sec_w = refl_w;
+            sec_s = refl_s;
+          }
+        }
+        else if (refl_valid && refl_s > 0.0f) {
+          dom_valid = true;
+          dom_is_transmit = false;
+          dom_wo = refl_wo;
+          dom_w = refl_w;
+          dom_s = refl_s;
+          if (refr_valid && refr_s > 0.0f) {
+            sec_valid = true;
+            sec_is_transmit = true;
+            sec_wo = refr_wo;
+            sec_w = refr_w;
+            sec_s = refr_s;
+          }
+        }
+      }
+
+      if (dom_valid) {
+        const uint8_t cur_flags = INTEGRATOR_STATE(state, path, aux_fork_flags);
+        const int used_forks = int(cur_flags & 0x07u);
+        const int cur_slot = int((cur_flags >> 3u) & 0x07u);
+        const bool parent_is_secondary = (cur_flags & AUX_PATH_SECONDARY_BIT) != 0u;
+        const float parent_rad_weight = INTEGRATOR_STATE(state, path, aux_radiance_weight);
+
+        const bool can_fork = (kernel_data.integrator.aux_radiance_merge != 0) &&
+                              (used_forks < kernel_data.integrator.aux_fork_depth) &&
+                              sec_valid && (sec_s > 1e-4f) && (dom_s > 1e-6f);
+        if (can_fork) {
+          const int next_forks = used_forks + 1;
+          const int sec_slot = cur_slot + (1 << (used_forks - 1));
+          const float sec_ratio = clamp(sec_s / dom_s, 0.0f, 1.0f);
+          const float child_rad_weight = parent_rad_weight * sec_ratio;
+          if (child_rad_weight > 1e-5f) {
+            IntegratorState to_state = integrator_state_aux_fork_split(kg, state, sec_slot);
+            const float3 D_sec = normalize(sec_wo);
+            INTEGRATOR_STATE_WRITE(to_state, ray, P) = integrate_surface_ray_offset(
+                kg, sd, sd->P, D_sec);
+            INTEGRATOR_STATE_WRITE(to_state, ray, D) = D_sec;
+            INTEGRATOR_STATE_WRITE(to_state, ray, tmin) = 0.0f;
+            INTEGRATOR_STATE_WRITE(to_state, ray, tmax) = FLT_MAX;
+#ifdef __RAY_DIFFERENTIALS__
+            INTEGRATOR_STATE_WRITE(to_state, ray, dP) = differential_make_compact(sd->dP);
+            INTEGRATOR_STATE_WRITE(to_state, ray, dD) = bsdf_widen_dD(
+                kg, INTEGRATOR_STATE(state, ray, dD), avg_roughness_sq);
+#endif
+            INTEGRATOR_STATE_WRITE(to_state, path, throughput) =
+                INTEGRATOR_STATE(state, path, throughput) * (sec_w / pick_pdf);
+            INTEGRATOR_STATE_WRITE(to_state, path, bounce) = bounce + 1;
+            if (sec_is_transmit) {
+              INTEGRATOR_STATE_WRITE(to_state, path, transmission_bounce) =
+                  transmission_bounce + 1;
+              INTEGRATOR_STATE_WRITE(to_state, path, visibility) = PATH_RAY_VISIBILITY_TRANSMIT;
+            }
+            else {
+              INTEGRATOR_STATE_WRITE(to_state, path, glossy_bounce) = glossy_bounce + 1;
+              INTEGRATOR_STATE_WRITE(to_state, path, visibility) = PATH_RAY_VISIBILITY_GLOSSY;
+            }
+            INTEGRATOR_STATE_WRITE(to_state, path, flag) =
+                INTEGRATOR_STATE(state, path, flag) & ~PATH_RAY_TRANSPARENT_BACKGROUND;
+            INTEGRATOR_STATE_WRITE(to_state, path, rng_offset) =
+                INTEGRATOR_STATE(state, path, rng_offset) + PRNG_BOUNCE_NUM + 17;
+            INTEGRATOR_STATE_WRITE(to_state, path, aux_fork_flags) = aux_path_pack_flags(
+                next_forks, sec_slot, true);
+            INTEGRATOR_STATE_WRITE(to_state, path, aux_radiance_weight) = child_rad_weight;
+#ifdef __PATH_GUIDING__
+            INTEGRATOR_STATE_WRITE(to_state, guiding, path_segment) = nullptr;
+#endif
+#ifdef __MNEE__
+            INTEGRATOR_STATE_WRITE(to_state, path, mnee) = 0;
+#endif
+#ifdef __VOLUME__
+            if (sec_is_transmit) {
+              volume_stack_enter_exit<false>(kg, to_state, sd);
+            }
+#endif
+            integrator_path_init(to_state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
+
+            INTEGRATOR_STATE_WRITE(state, path, aux_fork_flags) = aux_path_pack_flags(
+                next_forks, cur_slot, parent_is_secondary);
+          }
+        }
+
+        const float3 D_dom = normalize(dom_wo);
+        INTEGRATOR_STATE_WRITE(state, ray, P) = integrate_surface_ray_offset(
+            kg, sd, sd->P, D_dom);
+        INTEGRATOR_STATE_WRITE(state, ray, D) = D_dom;
+        INTEGRATOR_STATE_WRITE(state, ray, tmin) = 0.0f;
+        INTEGRATOR_STATE_WRITE(state, ray, tmax) = FLT_MAX;
+#ifdef __RAY_DIFFERENTIALS__
+        INTEGRATOR_STATE_WRITE(state, ray, dP) = differential_make_compact(sd->dP);
+        INTEGRATOR_STATE_WRITE(state, ray, dD) = bsdf_widen_dD(
+            kg, INTEGRATOR_STATE(state, ray, dD), avg_roughness_sq);
+#endif
+        const Spectrum step_w = dom_w / pick_pdf;
+        INTEGRATOR_STATE_WRITE(state, path, throughput) *= step_w;
+        if (parent_is_secondary) {
+          INTEGRATOR_STATE_WRITE(state, path, aux_radiance_weight) =
+              parent_rad_weight * clamp(fabsf(average(step_w)), 0.0f, 1.0f);
+        }
+        INTEGRATOR_STATE_WRITE(state, path, bounce) = bounce + 1;
+        if (dom_is_transmit) {
+          INTEGRATOR_STATE_WRITE(state, path, transmission_bounce) = transmission_bounce + 1;
+          INTEGRATOR_STATE_WRITE(state, path, visibility) = PATH_RAY_VISIBILITY_TRANSMIT;
+        }
+        else {
+          INTEGRATOR_STATE_WRITE(state, path, glossy_bounce) = glossy_bounce + 1;
+          INTEGRATOR_STATE_WRITE(state, path, visibility) = PATH_RAY_VISIBILITY_GLOSSY;
+        }
+        INTEGRATOR_STATE_WRITE(state, path, flag) &= ~PATH_RAY_TRANSPARENT_BACKGROUND;
+        INTEGRATOR_STATE_WRITE(state, path, rng_offset) += PRNG_BOUNCE_NUM;
+#ifdef __VOLUME__
+        if (dom_is_transmit) {
+          volume_stack_enter_exit<false>(kg, state, sd);
+        }
+#endif
+        return (dom_is_transmit ? LABEL_TRANSMIT : LABEL_REFLECT) |
+               (is_singular ? LABEL_SINGULAR : LABEL_GLOSSY);
+      }
+    }
+    else {
+      const int continue_label = integrate_refraction_surface_bounce(kg, state, sd);
+      if (continue_label != LABEL_NONE) {
+#ifdef __VOLUME__
+        if (continue_label & LABEL_TRANSMIT) {
+          volume_stack_enter_exit<false>(kg, state, sd);
+        }
+#endif
+        return continue_label;
+      }
+    }
+  }
+
+  /* 3. Smooth specular mirror chain (roughness <= 0.25 cutoff; enables Refract->Reflect too). */
+  if (bounce < max_total_bounces && glossy_bounce < max_mirror_bounces &&
+      surface_shader_is_specular_mirror(sd))
+  {
+    const int chain_label = integrate_reflection_surface_bounce(kg, state, sd);
+    if (chain_label != LABEL_NONE) {
+      return chain_label;
+    }
+  }
+
+  /* 4. Terminate on diffuse / rough metal (>0.25) / opaque dielectric / bounce cap. */
+  if (!aux_path_is_secondary(state)) {
+    if (is_reflection_pass) {
+      film_write_auxiliary_surface<true>(kg, state, sd, render_buffer);
+#ifdef __PASSES__
+      if (kernel_data.film.pass_reflection_direct != PASS_UNUSED ||
+          kernel_data.film.pass_reflection_diffuse_direct != PASS_UNUSED ||
+          kernel_data.film.pass_reflection_glossy_direct != PASS_UNUSED ||
+          kernel_data.film.pass_reflection_transport != PASS_UNUSED)
+      {
+        RNGState rng_state;
+        path_state_rng_load(state, &rng_state);
+        INTEGRATOR_STATE_WRITE(state, path, bounce) = 0;
+        integrate_surface_direct_light<node_feature_mask>(kg, state, sd, &rng_state);
+      }
+#endif
+    }
+    else {
+      film_write_auxiliary_surface<false>(kg, state, sd, render_buffer);
+#ifdef __PASSES__
+      if (kernel_data.film.pass_refraction_direct != PASS_UNUSED ||
+          kernel_data.film.pass_refraction_diffuse_direct != PASS_UNUSED ||
+          kernel_data.film.pass_refraction_glossy_direct != PASS_UNUSED ||
+          kernel_data.film.pass_refraction_transport != PASS_UNUSED)
+      {
+        RNGState rng_state;
+        path_state_rng_load(state, &rng_state);
+        INTEGRATOR_STATE_WRITE(state, path, bounce) = 0;
+        integrate_surface_direct_light<node_feature_mask>(kg, state, sd, &rng_state);
+      }
+#endif
+    }
+  }
+  else {
+    const float rad_w = INTEGRATOR_STATE(state, path, aux_radiance_weight);
+    film_write_aux_secondary_emission(
+        kg, state, sd, render_buffer, is_reflection_pass, rad_w);
+#ifdef __PASSES__
+    const int direct_pass = is_reflection_pass ? kernel_data.film.pass_reflection_direct :
+                                                 kernel_data.film.pass_refraction_direct;
+    const int transport_pass = is_reflection_pass ? kernel_data.film.pass_reflection_transport :
+                                                    kernel_data.film.pass_refraction_transport;
+    if ((direct_pass != PASS_UNUSED || transport_pass != PASS_UNUSED) && rad_w > 1e-5f) {
+      RNGState rng_state;
+      path_state_rng_load(state, &rng_state);
+      INTEGRATOR_STATE_WRITE(state, path, bounce) = 0;
+      integrate_surface_direct_light<node_feature_mask>(kg, state, sd, &rng_state);
+    }
+#endif
+  }
+
+  return LABEL_NONE;
+}
+
+template<uint64_t node_feature_mask>
+#if defined(__KERNEL_OPTIX__)
+ccl_device_noinline
+#else
+ccl_device
+#endif
+    int integrate_reflection_surface(KernelGlobals kg,
+                                     IntegratorState state,
+                                     ccl_private ShaderData *sd,
+                                     ccl_global float *ccl_restrict render_buffer)
 {
   const int bounce = INTEGRATOR_STATE(state, path, bounce);
   const float prev_ray_tmin = INTEGRATOR_STATE(state, ray, tmin);
@@ -1258,6 +1661,9 @@ ccl_device int integrate_reflection_surface(KernelGlobals kg,
 
   const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+
+  /* Trace auxiliary passes cleanly at center Fraunhofer d-line (nominal IOR). */
+  sd->shader_flag &= ~SD_REQUIRES_WAVELENGTH;
 
   surface_shader_eval<node_feature_mask>(
       kg, state, sd, render_buffer, path_visibility, path_flag);
@@ -1274,29 +1680,8 @@ ccl_device int integrate_reflection_surface(KernelGlobals kg,
     return integrate_reflection_surface_bounce(kg, state, sd);
   }
 
-  /* Skip pure transparent alpha cutouts along the reflected ray up to 4 hops. */
-  const uint16_t transparent_bounce = INTEGRATOR_STATE(state, path, transparent_bounce);
-  if ((sd->runtime_flag & SR_TRANSPARENT) &&
-      !(sd->runtime_flag & (SR_BSDF | SR_BSSRDF | SR_EMISSION)) && transparent_bounce < 4)
-  {
-    INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(sd->ray_length);
-    INTEGRATOR_STATE_WRITE(state, path, transparent_bounce) = transparent_bounce + 1;
-    return LABEL_TRANSMIT | LABEL_TRANSPARENT;
-  }
-
-  film_write_auxiliary_surface<true>(kg, state, sd, render_buffer);
-#ifdef __PASSES__
-  if (kernel_data.film.pass_reflection_direct != PASS_UNUSED ||
-      kernel_data.film.pass_reflection_diffuse_direct != PASS_UNUSED ||
-      kernel_data.film.pass_reflection_glossy_direct != PASS_UNUSED ||
-      kernel_data.film.pass_reflection_transport != PASS_UNUSED) {
-    RNGState rng_state;
-    path_state_rng_load(state, &rng_state);
-    INTEGRATOR_STATE_WRITE(state, path, bounce) = 0;
-    integrate_surface_direct_light<node_feature_mask>(kg, state, sd, &rng_state);
-  }
-#endif
-  return LABEL_NONE;
+  return integrate_aux_unified_continuation<node_feature_mask>(
+      kg, state, sd, render_buffer, true);
 }
 
 template<uint64_t node_feature_mask>
@@ -1343,15 +1728,9 @@ ccl_device int integrate_surface(KernelGlobals kg,
       return LABEL_CACHE_MISS;
     }
 
-#ifdef __SPECTRAL__
-    if (sd.runtime_flag & SR_BSDF_HAS_DISPERSION) {
-      update_path_throughput_for_dispersion(kg, state, sd.rand_wavelength);
-      /* Preserve PATH_RAY_SPECTRAL when the auxiliary splits write the flags back. */
-      path_flag = INTEGRATOR_STATE(state, path, flag);
-    }
-#endif
-
-    if (kernel_data.integrator.has_refraction_passes &&
+    /* A cutout must not spend either auxiliary split before the visible surface. */
+    const bool skip_split = kernel_data.film.use_pass2path_materials && pass2path_is_cutout(&sd);
+    if (kernel_data.integrator.has_refraction_passes && !skip_split &&
         (path_flag & PATH_RAY_TRANSPARENT_BACKGROUND) &&
         !(path_flag & (PATH_RAY_SHADOW_CATCHER_PASS | PATH_RAY_REFRACTION_PASS |
                        PATH_RAY_REFRACTION_SPLIT_DONE | PATH_RAY_SUBSURFACE)))
@@ -1366,7 +1745,7 @@ ccl_device int integrate_surface(KernelGlobals kg,
       }
     }
 
-    if (kernel_data.integrator.has_reflection_passes &&
+    if (kernel_data.integrator.has_reflection_passes && !skip_split &&
         (path_flag & PATH_RAY_TRANSPARENT_BACKGROUND) &&
         !(path_flag & (PATH_RAY_SHADOW_CATCHER_PASS | PATH_RAY_AUX_PASS |
                        PATH_RAY_REFLECTION_SPLIT_DONE | PATH_RAY_SUBSURFACE)))
@@ -1380,6 +1759,15 @@ ccl_device int integrate_surface(KernelGlobals kg,
         integrator_split_reflection_pass(kg, state, &sd);
       }
     }
+
+#ifdef __SPECTRAL__
+    /* Run dispersion throughput update AFTER auxiliary pass splits so Reflection/Refraction
+     * auxiliary paths never inherit single-wavelength tinted throughput or PATH_RAY_SPECTRAL. */
+    if (sd.runtime_flag & SR_BSDF_HAS_DISPERSION) {
+      update_path_throughput_for_dispersion(kg, state, sd.rand_wavelength);
+      path_flag = INTEGRATOR_STATE(state, path, flag);
+    }
+#endif
 
     /* After shader evaluation, in case of texture cache miss. */
     guiding_record_surface_segment(kg, state, &sd);

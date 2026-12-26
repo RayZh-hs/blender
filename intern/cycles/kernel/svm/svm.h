@@ -635,7 +635,7 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
       break;
 #endif
       SVM_CASE(NODE_AOV_START)
-      if (!svm_node_aov_check(path_flag, render_buffer)) {
+      if (!svm_node_aov_check(kg, sd, path_flag, render_buffer)) {
         return;
       }
       break;

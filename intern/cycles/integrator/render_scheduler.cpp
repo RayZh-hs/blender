@@ -886,6 +886,13 @@ int RenderScheduler::get_num_samples_to_path_trace() const
     return get_num_samples_during_navigation(state_.resolution_divider);
   }
 
+  /* For low-sample headless background captures (e.g. Pass2Path 1-64 spp GPU pass renders),
+   * dispatch all remaining samples in a single full-occupancy wavefront instead of forcing a
+   * low-occupancy 1-sample probe wave first. */
+  if (headless_ && background_ && !adaptive_sampling_.use && get_num_samples() <= 64) {
+    return get_num_samples() - get_total_rendered_samples();
+  }
+
   /* Always start full resolution render  with a single sample. Gives more instant feedback to
    * artists, and allows to gather information for a subsequent path tracing works. Do it in the
    * headless mode as well, to give some estimate of how long samples are taking. */

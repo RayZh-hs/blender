@@ -100,6 +100,8 @@ class Integrator : public Node {
 
   NODE_SOCKET_API(int, aa_samples)
   NODE_SOCKET_API(int, refraction_samples)
+  NODE_SOCKET_API(int, aux_fork_depth)
+  NODE_SOCKET_API(bool, aux_radiance_merge)
 
   NODE_SOCKET_API(bool, use_sample_subset)
   NODE_SOCKET_API(int, sample_subset_offset)

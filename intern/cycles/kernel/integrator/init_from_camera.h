@@ -124,21 +124,18 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
   const bool is_inside_volume = kernel_data.cam.is_inside_volume &&
                                 (kernel_data.kernel_features & KERNEL_FEATURE_VOLUME);
 
+  /* A World panorama samples only the background shader. No visibility edits,
+   * second BVH build or object volume intersections are needed. */
+  const DeviceKernel next_kernel = kernel_data.film.background_only ?
+                                       DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND :
+                                   is_inside_volume ?
+                                       DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK :
+                                       DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST;
   if (tile == nullptr) {
-    integrator_path_next(state,
-                         DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA,
-                         is_inside_volume ? DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK :
-                                            DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
+    integrator_path_next(state, DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA, next_kernel);
   }
   else {
-    /* Continue with intersect_closest kernel, optionally initializing volume
-     * stack before that if the camera may be inside a volume. */
-    if (is_inside_volume) {
-      integrator_path_init(state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK);
-    }
-    else {
-      integrator_path_init(state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
-    }
+    integrator_path_init(state, next_kernel);
   }
 
   return true;

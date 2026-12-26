@@ -365,7 +365,9 @@ void Shader::tag_update(Scene *scene)
     /* If we need to output surface AOVs, add a Transparent BSDF so that the
      * surface shader runs. */
     for (ShaderNode *node : graph->nodes) {
-      if (node->special_type == SHADER_SPECIAL_TYPE_OUTPUT_AOV) {
+      if (node->special_type == SHADER_SPECIAL_TYPE_OUTPUT_AOV &&
+          static_cast<OutputAOVNode *>(node)->needs_surface)
+      {
         for (const ShaderInput *in : node->inputs) {
           if (in->link) {
             TransparentBsdfNode *transparent = graph->create_node<TransparentBsdfNode>();
@@ -765,18 +767,21 @@ void ShaderManager::device_free_common(Device * /*device*/, DeviceScene *dscene,
   dscene->shaders.free();
 }
 
+unique_ptr<ShaderGraph> ShaderManager::default_surface_graph()
+{
+  auto graph = make_unique<ShaderGraph>();
+  PrincipledBsdfNode *bsdf = graph->create_node<PrincipledBsdfNode>();
+  graph->connect(bsdf->output("BSDF"), graph->output()->input("Surface"));
+  return graph;
+}
+
 void ShaderManager::add_default(Scene *scene)
 {
   /* default surface */
   {
-    unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
-
-    PrincipledBsdfNode *bsdf = graph->create_node<PrincipledBsdfNode>();
-    graph->connect(bsdf->output("BSDF"), graph->output()->input("Surface"));
-
     Shader *shader = scene->create_node<Shader>();
     shader->name = "default_surface";
-    shader->set_graph(std::move(graph));
+    shader->set_graph(default_surface_graph());
     shader->reference();
     scene->default_surface = shader;
     shader->tag_update(scene);

@@ -8,6 +8,17 @@
 
 CCL_NAMESPACE_BEGIN
 
+/* Test the evaluated closures, not the presence of a Transparent node in the graph.
+ * A transparent BSDF itself sets SR_BSDF. Keep tinted filters, additive lobes and
+ * visible emission. Only a unit-throughput cutout has no material of its own. */
+ccl_device_inline bool pass2path_is_cutout(const ccl_private ShaderData *sd)
+{
+  return (sd->runtime_flag & SR_TRANSPARENT) && sd->num_closure == 1 &&
+         sd->closure[0].type == CLOSURE_BSDF_TRANSPARENT_ID &&
+         is_zero(one_spectrum() - sd->closure_transparent_extinction) &&
+         (!(sd->runtime_flag & SR_EMISSION) || is_zero(sd->closure_emission_background));
+}
+
 ccl_device_inline void film_write_aov_pass_value(KernelGlobals kg,
                                                  ConstIntegratorState state,
                                                  ccl_global float *ccl_restrict render_buffer,

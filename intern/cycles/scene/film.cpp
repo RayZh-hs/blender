@@ -91,6 +91,8 @@ NODE_DEFINE(Film)
 
   SOCKET_FLOAT(exposure, "Exposure", 1.0f);
   SOCKET_FLOAT(pass_alpha_threshold, "Pass Alpha Threshold", 0.5f);
+  SOCKET_BOOLEAN(use_pass2path_materials, "Pass2Path Material Passes", false);
+  SOCKET_BOOLEAN(background_only, "World Shader Only", false);
 
   static NodeEnum filter_enum;
   filter_enum.insert("box", FILTER_BOX);
@@ -160,6 +162,8 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   /* update data */
   kfilm->exposure = exposure;
   kfilm->pass_alpha_threshold = pass_alpha_threshold;
+  kfilm->use_pass2path_materials = use_pass2path_materials;
+  kfilm->background_only = background_only;
   kfilm->pass_flag = 0;
   kfilm->denoising_pass_flag = 0;
   kfilm->refraction_pass_flag = 0;

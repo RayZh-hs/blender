@@ -232,15 +232,20 @@ def list_render_passes(scene, srl):
     if sdpb or crl.use_pass_refraction_emission:   yield (n_("Refraction Emission"),   "RGB",  'COLOR')
     if sdpb or crl.use_pass_refraction_direct:     yield (n_("Refraction Direct"),     "RGB",  'COLOR')
     if sdpb or crl.use_pass_refraction_position:   yield (n_("Refraction Position"),   "XYZ",  'VECTOR')
+    if sdpb or crl.use_pass_refraction_transport:  yield (n_("Refraction Transport"),  "RGB",  'COLOR')
     if sdpb or crl.use_pass_refraction_throughput: yield (n_("Refraction Throughput"), "RGB",  'COLOR')
     if sdpb or crl.use_pass_refraction_direction:  yield (n_("Refraction Direction"),  "XYZ",  'VECTOR')
     if sdpb or crl.use_pass_refraction_mask:       yield (n_("Refraction Mask"),       "X",    'VALUE')
-    # 1-bounce Reflection passes (Pass2Path v6).
+    # 1-bounce Reflection passes (Pass2Path v6 / v8_sym121).
     if sdpb or crl.use_pass_reflection_albedo:     yield (n_("Reflection Albedo"),     "RGB",  'COLOR')
     if sdpb or crl.use_pass_reflection_normal:     yield (n_("Reflection Normal"),     "XYZ",  'VECTOR')
     if sdpb or crl.use_pass_reflection_depth:      yield (n_("Reflection Depth"),      "Z",    'VALUE')
+    if sdpb or crl.use_pass_reflection_roughness:  yield (n_("Reflection Roughness"),  "X",    'VALUE')
+    if sdpb or crl.use_pass_reflection_metallic:   yield (n_("Reflection Metallic"),   "X",    'VALUE')
     if sdpb or crl.use_pass_reflection_emission:   yield (n_("Reflection Emission"),   "RGB",  'COLOR')
     if sdpb or crl.use_pass_reflection_direct:     yield (n_("Reflection Direct"),     "RGB",  'COLOR')
+    if sdpb or crl.use_pass_reflection_position:   yield (n_("Reflection Position"),   "XYZ",  'VECTOR')
+    if sdpb or crl.use_pass_reflection_transport:  yield (n_("Reflection Transport"),  "RGB",  'COLOR')
     if sdpb or crl.use_pass_reflection_throughput: yield (n_("Reflection Throughput"), "RGB",  'COLOR')
     if sdpb or crl.use_pass_reflection_direction:  yield (n_("Reflection Direction"),  "XYZ",  'VECTOR')
     if sdpb or crl.use_pass_reflection_mask:       yield (n_("Reflection Mask"),       "X",    'VALUE')
@@ -250,15 +255,12 @@ def list_render_passes(scene, srl):
                           "SSS Radius", "SSS Parameters", "SSS Method", "Film", "Layers",
                           "Modes", "Source", "Input Normal"):
                 yield (branch + " " + field, "RGB", 'COLOR')
-        yield (n_("Reflection Roughness"), "X", 'VALUE')
-        yield (n_("Reflection Metallic"), "X", 'VALUE')
-        yield (n_("Reflection Position"), "XYZ", 'VECTOR')
         for branch in ("Reflection", "Refraction"):
             yield (branch + " Geo Normal", "XYZ", 'VECTOR')
             yield (branch + " Alpha", "X", 'VALUE')
             yield (branch + " Anisotropic", "X", 'VALUE')
             for field in ("Optics", "BSDF", "Diffuse Color", "Glossy Color", "Transmission Color",
-                          "Diffuse Direct", "Glossy Direct", "Transport"):
+                          "Diffuse Direct", "Glossy Direct"):
                 yield (branch + " " + field, "RGB", 'COLOR')
     # autopep8: on
 

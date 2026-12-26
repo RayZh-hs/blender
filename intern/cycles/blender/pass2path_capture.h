@@ -10,7 +10,10 @@
 
 CCL_NAMESPACE_BEGIN
 
-/* Capture all Pass2Path v6 render passes (+ 17 PBR AOVs + optional equirectangular World HDRI)
+/* A comparison owns one render-evaluated scene until both jobs have finished. */
+PyObject *pass2path_render_depsgraph_py(PyObject *self, PyObject *py_depsgraph);
+
+/* Capture the requested Pass2Path render passes (including optional equirectangular World HDRI)
  * directly in-process using Cycles, without spawning a separate Blender instance or writing EXRs.
  * Returns a Python dict:
  *   {

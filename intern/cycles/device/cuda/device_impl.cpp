@@ -571,6 +571,33 @@ bool CUDADevice::alloc_device(void *&device_pointer, const size_t size)
   return mem_alloc_result == CUDA_SUCCESS;
 }
 
+bool CUDADevice::export_cuda_ipc_mem_handle(const device_ptr ptr,
+                                            uint8_t handle_out[64],
+                                            int &cuda_device_out)
+{
+  if (ptr == 0) {
+    return false;
+  }
+#  ifdef WITH_CUDA_DYNLOAD
+  if (cuIpcGetMemHandle == nullptr || cuCtxSynchronize == nullptr) {
+    return false;
+  }
+#  endif
+  const CUDAContextScope scope(this);
+  if (cuCtxSynchronize() != CUDA_SUCCESS) {
+    return false;
+  }
+  CUipcMemHandle handle{};
+  const CUresult rc = cuIpcGetMemHandle(&handle, (CUdeviceptr)ptr);
+  if (rc != CUDA_SUCCESS) {
+    return false;
+  }
+  static_assert(sizeof(CUipcMemHandle) == 64, "Expected 64-byte CUipcMemHandle");
+  memcpy(handle_out, &handle, 64);
+  cuda_device_out = cuDevId;
+  return true;
+}
+
 void CUDADevice::free_device(void *device_pointer)
 {
   CUDAContextScope scope(this);

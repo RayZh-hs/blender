@@ -54,11 +54,28 @@ ccl_device_inline uint kernel_path_possible_splits_count(KernelGlobals kg,
   }
 
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+  /* Active auxiliary paths can still perform 1->2 Fresnel forks when D_f > 1. */
+  if (path_flag & PATH_RAY_AUX_PASS) {
+    if (kernel_data.integrator.aux_radiance_merge && kernel_data.integrator.aux_fork_depth > 1) {
+      const int used_forks = int(INTEGRATOR_STATE(state, path, aux_fork_flags) & 0x07u);
+      const int rem = kernel_data.integrator.aux_fork_depth - used_forks;
+      if (rem > 0) {
+        return (1u << uint(rem)) - 1u;
+      }
+    }
+    return 0;
+  }
+
   if (!(path_flag & PATH_RAY_TRANSPARENT_BACKGROUND) ||
-      (path_flag & (PATH_RAY_SHADOW_CATCHER_PASS | PATH_RAY_AUX_PASS)))
+      (path_flag & PATH_RAY_SHADOW_CATCHER_PASS))
   {
     return 0;
   }
+
+  const uint aux_fork_mult =
+      (kernel_data.integrator.aux_radiance_merge && kernel_data.integrator.aux_fork_depth > 1) ?
+          (1u << uint(kernel_data.integrator.aux_fork_depth - 1)) :
+          1u;
 
   uint splits = 0;
 #ifdef __SHADOW_CATCHER__
@@ -73,7 +90,8 @@ ccl_device_inline uint kernel_path_possible_splits_count(KernelGlobals kg,
     const int S = kernel_data.integrator.aa_samples;
     const int s = INTEGRATOR_STATE(state, path, sample);
     if (s < R) {
-      splits += (S > 0 && S < R) ? uint((R - s + S - 1) / S) : 1u;
+      const uint base = (S > 0 && S < R) ? uint((R - s + S - 1) / S) : 1u;
+      splits += base * aux_fork_mult;
     }
   }
   if (kernel_data.integrator.has_reflection_passes &&
@@ -83,7 +101,8 @@ ccl_device_inline uint kernel_path_possible_splits_count(KernelGlobals kg,
     const int S = kernel_data.integrator.aa_samples;
     const int s = INTEGRATOR_STATE(state, path, sample);
     if (s < R) {
-      splits += (S > 0 && S < R) ? uint((R - s + S - 1) / S) : 1u;
+      const uint base = (S > 0 && S < R) ? uint((R - s + S - 1) / S) : 1u;
+      splits += base * aux_fork_mult;
     }
   }
 

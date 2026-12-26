@@ -203,9 +203,17 @@ void PathTraceWorkCPU::render_samples_full_pipeline(ThreadKernelGlobalsCPU *kern
       kernel_globals->data.integrator.train_guiding = false;
 #endif
       for (int r = base_sample; r < R; r += r_step) {
-        IntegratorStateCPU run_state = *refraction_state;
-        run_state.path.sample = r;
-        kernels_.integrator_megakernel(kernel_globals, &run_state, render_buffer);
+        IntegratorStateCPU aux_pool[8];
+        for (int s_idx = 0; s_idx < 8; ++s_idx) {
+          path_state_init_queues(&aux_pool[s_idx]);
+        }
+        aux_pool[0] = *refraction_state;
+        aux_pool[0].path.sample = r;
+        for (int s_idx = 0; s_idx < 8; ++s_idx) {
+          if (aux_pool[s_idx].path.queued_kernel != 0) {
+            kernels_.integrator_megakernel(kernel_globals, &aux_pool[s_idx], render_buffer);
+          }
+        }
       }
 #if defined(WITH_PATH_GUIDING)
       kernel_globals->data.integrator.train_guiding = prev_train_guiding;
@@ -223,9 +231,17 @@ void PathTraceWorkCPU::render_samples_full_pipeline(ThreadKernelGlobalsCPU *kern
       kernel_globals->data.integrator.train_guiding = false;
 #endif
       for (int r = base_sample; r < R; r += r_step) {
-        IntegratorStateCPU run_state = *reflection_state;
-        run_state.path.sample = r;
-        kernels_.integrator_megakernel(kernel_globals, &run_state, render_buffer);
+        IntegratorStateCPU aux_pool[8];
+        for (int s_idx = 0; s_idx < 8; ++s_idx) {
+          path_state_init_queues(&aux_pool[s_idx]);
+        }
+        aux_pool[0] = *reflection_state;
+        aux_pool[0].path.sample = r;
+        for (int s_idx = 0; s_idx < 8; ++s_idx) {
+          if (aux_pool[s_idx].path.queued_kernel != 0) {
+            kernels_.integrator_megakernel(kernel_globals, &aux_pool[s_idx], render_buffer);
+          }
+        }
       }
 #if defined(WITH_PATH_GUIDING)
       kernel_globals->data.integrator.train_guiding = prev_train_guiding;

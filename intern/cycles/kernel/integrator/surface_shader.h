@@ -1251,7 +1251,13 @@ ccl_device Spectrum surface_shader_apply_holdout(ccl_private ShaderData *sd)
 /* Surface Evaluation */
 
 template<uint64_t node_feature_mask, typename ConstIntegratorGenericState>
-ccl_device void surface_shader_eval(KernelGlobals kg,
+#if defined(__KERNEL_OPTIX__)
+/* Avoid force-inlining SVM evaluation multiple times into OptiX shader-raytrace raygen kernels. */
+ccl_device_noinline
+#else
+ccl_device
+#endif
+    void surface_shader_eval(KernelGlobals kg,
                                     ConstIntegratorGenericState state,
                                     ccl_private ShaderData *ccl_restrict sd,
                                     ccl_global float *ccl_restrict buffer,

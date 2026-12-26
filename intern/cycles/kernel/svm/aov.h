@@ -11,7 +11,9 @@
 
 CCL_NAMESPACE_BEGIN
 
-ccl_device_inline bool svm_node_aov_check(const uint32_t path_flag,
+ccl_device_inline bool svm_node_aov_check(KernelGlobals kg,
+                                          const ccl_private ShaderData *sd,
+                                          const uint32_t path_flag,
                                           const ccl_global float *render_buffer)
 {
   const bool is_primary = (path_flag & PATH_RAY_TRANSPARENT_BACKGROUND) &&
@@ -19,7 +21,10 @@ ccl_device_inline bool svm_node_aov_check(const uint32_t path_flag,
                                           PATH_RAY_SHADOW_CATCHER_PASS |
                                           PATH_RAY_AUX_PASS)));
 
-  return ((render_buffer != nullptr) && is_primary);
+  /* NODE_AOV_START runs after closure evaluation, before film_write_data_passes.
+   * Both must skip the same invisible hits. */
+  return render_buffer != nullptr && is_primary && !kernel_data.film.background_only &&
+         (!kernel_data.film.use_pass2path_materials || !pass2path_is_cutout(sd));
 }
 
 template<uint64_t node_feature_mask, typename ConstIntegratorGenericState>

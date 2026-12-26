@@ -10,6 +10,7 @@
 
 #include "kernel/geom/primitive.h"
 
+#include "kernel/film/aov_passes.h"
 #include "kernel/film/cryptomatte_passes.h"
 #include "kernel/film/write.h"
 
@@ -49,7 +50,11 @@ ccl_device_inline void film_write_data_passes(KernelGlobals kg,
 
   ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
 
-  if (!(path_flag & PATH_RAY_SINGLE_PASS_DONE)) {
+  /* Unit cutouts contribute no material. Keep Cycles' alpha threshold for
+   * real layers: v10 de-accumulates their AOVs with SurfaceMask and uses the
+   * excess over 1 as a separate transparency-density feature. */
+  const bool material_passes = kernel_data.film.use_pass2path_materials;
+  if (!(path_flag & PATH_RAY_SINGLE_PASS_DONE) && !(material_passes && pass2path_is_cutout(sd))) {
     film_write_principled_inputs<0>(kg, sd, buffer);
     if (INTEGRATOR_STATE(state, path, sample) == 0) {
       if (flag & PASSMASK(DEPTH)) {

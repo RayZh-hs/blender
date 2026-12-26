@@ -932,6 +932,10 @@ static PyMethodDef methods[] = {
     {"maketx", (PyCFunction)maketx_func, METH_VARARGS | METH_KEYWORDS, ""},
 
     /* Pass2Path in-process pass & Cycles capture */
+    {"pass2path_render_depsgraph",
+     pass2path_render_depsgraph_py,
+     METH_O,
+     "Return (owner, render_depsgraph). Keep owner alive until all readers are finished."},
     {"pass2path_capture", pass2path_capture_py, METH_VARARGS, ""},
     {"pass2path_capture_cycles", pass2path_capture_cycles_py, METH_VARARGS, ""},
     {"pass2path_vp_create", pass2path_vp_create_py, METH_NOARGS, ""},
@@ -972,6 +976,9 @@ CCL_NAMESPACE_END
 void *blender::CCL_python_module_init()
 {
   PyObject *mod = PyModule_Create(&ccl::module);
+  /* Version the material and scene-linear exposure convention separately
+   * from the model's channel layout and the installed Python properties. */
+  PyModule_AddIntConstant(mod, "pass2path_material_version", 1);
 
 #ifdef WITH_OSL
   /* TODO(sergey): This gives us library we've been linking against.

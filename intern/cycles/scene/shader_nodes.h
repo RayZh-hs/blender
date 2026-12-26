@@ -254,6 +254,9 @@ class OutputAOVNode : public ShaderNode {
 
   int offset;
   bool is_color;
+  /* Derived material passes must not create a transparent surface when a
+   * zero-energy closure is folded away. Artist-authored AOVs keep their behavior. */
+  bool needs_surface = true;
 };
 
 class GradientTextureNode : public TextureNode {

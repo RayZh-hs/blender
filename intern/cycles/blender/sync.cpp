@@ -494,6 +494,9 @@ void BlenderSync::sync_integrator(blender::ViewLayer &b_view_layer,
                                      layer_refraction_samples :
                                      get_int(cscene, "refraction_samples");
   integrator->set_refraction_samples(max(refraction_samples, 1));
+  const int aux_fork_depth = get_int(cscene, "aux_fork_depth");
+  integrator->set_aux_fork_depth(clamp(aux_fork_depth > 0 ? aux_fork_depth : 1, 1, 4));
+  integrator->set_aux_radiance_merge(get_boolean(cscene, "aux_radiance_merge"));
   if (get_boolean(cscene, "use_fast_gi")) {
     if (preview) {
       integrator->set_ao_bounces(get_int(cscene, "ao_bounces"));
@@ -962,6 +965,14 @@ void BlenderSync::sync_render_passes(blender::RenderLayer &b_rlay,
   }
 
   scene->film->set_pass_alpha_threshold(b_view_layer.pass_alpha_threshold);
+  /* Explicit opt-in for dataset EXR renders. In-memory capture installs its own
+   * passes before sync_data and never uses the RenderLayer pass list. */
+  blender::PointerRNA layer_ptr = RNA_pointer_create_id_subdata(
+      b_scene->id, blender::RNA_ViewLayer, &b_view_layer);
+  blender::PointerRNA layer_cycles = RNA_pointer_get(&layer_ptr, "cycles");
+  scene->film->set_use_pass2path_materials(
+      RNA_struct_find_property(&layer_cycles, "use_pass2path_materials") &&
+      get_boolean(layer_cycles, "use_pass2path_materials"));
 }
 
 void BlenderSync::free_data_after_sync(blender::Depsgraph &b_depsgraph)

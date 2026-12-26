@@ -213,6 +213,7 @@ class ShaderManager {
   /* add default shaders to scene, to use as default for things that don't
    * have any shader assigned explicitly */
   static void add_default(Scene *scene);
+  static unique_ptr<ShaderGraph> default_surface_graph();
 
   /* Selective nodes compilation. */
   uint64_t get_kernel_features(Scene *scene);

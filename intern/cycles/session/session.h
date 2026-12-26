@@ -167,6 +167,12 @@ class Session {
    * via the write callback. */
   void process_full_buffer_from_disk(string_view filename);
 
+  /* Direct access to PathTrace for zero-copy GPU RenderBuffers IPC export. */
+  PathTrace *get_path_trace()
+  {
+    return path_trace_.get();
+  }
+
  protected:
   struct DelayedReset {
     thread_mutex mutex;

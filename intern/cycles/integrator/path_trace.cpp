@@ -1121,6 +1121,61 @@ bool PathTrace::copy_render_tile_from_device()
   return success;
 }
 
+bool PathTrace::export_gpu_render_buffers_ipc(GpuRenderBufferExport &out)
+{
+  out = GpuRenderBufferExport{};
+
+  if (full_frame_state_.render_buffers) {
+    return false;
+  }
+  if (path_trace_works_.size() != 1) {
+    return false;
+  }
+  if (big_tile_params_.window_width != full_params_.width ||
+      big_tile_params_.window_height != full_params_.height)
+  {
+    return false;
+  }
+
+  PathTraceWork *work = path_trace_works_.front().get();
+  if (work == nullptr) {
+    return false;
+  }
+  RenderBuffers *rb = work->get_render_buffers();
+  if (rb == nullptr || rb->buffer.device_pointer == 0 || rb->buffer.size() == 0) {
+    return false;
+  }
+  /* Must reside in true GPU device memory (not mapped host fallback) for CUDA IPC. */
+  if (rb->buffer.shared_pointer != nullptr) {
+    return false;
+  }
+  if (rb->params.get_pass_offset(PASS_SAMPLE_COUNT) != PASS_UNUSED) {
+    return false;
+  }
+
+  Device *work_device = work->get_device();
+  if (work_device == nullptr) {
+    return false;
+  }
+  if (!work_device->export_cuda_ipc_mem_handle(
+          rb->buffer.device_pointer, out.ipc_handle, out.cuda_device))
+  {
+    return false;
+  }
+
+  out.valid = true;
+  out.width = rb->params.window_width;
+  out.height = rb->params.window_height;
+  out.window_x = rb->params.window_x;
+  out.window_y = rb->params.window_y;
+  out.stride = rb->params.stride;
+  out.pass_stride = rb->params.pass_stride;
+  out.num_samples = get_num_render_tile_samples();
+  out.num_floats = rb->buffer.size();
+  out.buffer_params = rb->params;
+  return true;
+}
+
 static string get_layer_view_name(const RenderBuffers &buffers)
 {
   string result;
